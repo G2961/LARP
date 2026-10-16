@@ -110,6 +110,46 @@ class LarpTunnelManager(private val context: Context) {
         private const val CONNECT_ATTEMPT_TIMEOUT_MS = 3_000L
     }
 
+    init {
+        // Следим за VPN-сетью системы: если наш интерфейс пропал (пользователь
+        // включил другой VPN-клиент), гасим наш статус — тумблер от/nginx-ается
+        registerVpnWatcher()
+    }
+
+    private val vpnNetworks = mutableSetOf<android.net.Network>()
+    private var vpnNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun registerVpnWatcher() {
+        if (vpnNetworkCallback != null) return
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val request = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            // По умолчанию запрос исключает VPN-сети — снимаем исключение
+            .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                synchronized(vpnNetworks) { vpnNetworks.add(network) }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                val wasOurs = synchronized(vpnNetworks) { vpnNetworks.remove(network) }
+                val status = _status.value
+                val busy = status is TunnelStatus.Up ||
+                    status is TunnelStatus.Connecting ||
+                    status is TunnelStatus.Preparing
+                if (wasOurs && busy) {
+                    Log.w(tag, "VPN network lost — tunnel taken over by another client")
+                    ru.larp.warp.util.Diagnostics.event("WG: VPN перехвачен другим клиентом, гашу статус")
+                    scope.launch { stop() }
+                }
+            }
+        }
+        runCatching { cm.registerNetworkCallback(request, callback) }
+            .onSuccess { vpnNetworkCallback = callback }
+            .onFailure { Log.w(tag, "registerNetworkCallback failed", it) }
+    }
+
     /**
      * Проверяет, требуется ли запрос разрешения пользователя на создание VPN.
      * Если возвращает не-null Intent — нужно запустить его через ActivityResult.

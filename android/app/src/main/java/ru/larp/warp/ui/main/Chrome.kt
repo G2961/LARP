@@ -42,7 +42,7 @@ fun TopBar(onOpenSettings: () -> Unit) {
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "притворись безобидным",
+                text = "обход блокировок",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,

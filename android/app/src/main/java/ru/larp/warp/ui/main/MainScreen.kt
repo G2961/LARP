@@ -126,7 +126,7 @@ private fun StatusBlock(state: ToggleState) {
         ToggleState.ON -> "Подключено"
     }
     val sub: AnnotatedString = when (current) {
-        ToggleState.OFF -> AnnotatedString("Ты выглядишь подозрительно.")
+        ToggleState.OFF -> AnnotatedString("Туннель отключён.")
         ToggleState.CHECKING -> AnnotatedString("Проверка конфигурации…")
         ToggleState.CONNECTING -> AnnotatedString("Ожидание handshake с сервером…")
         ToggleState.ON -> buildAnnotatedString {
@@ -190,9 +190,8 @@ private fun StatsCards(visible: Boolean, stats: LarpStats) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         RoleCard(role = stats.role)
-        BelievabilityCard(pct = stats.believabilityPct)
         StatCard(
-            label = "Съедено маскировки",
+            label = "Статистика",
             value = "↓ ${fmtTraffic(stats.downKb)} · ↑ ${fmtTraffic(stats.upKb)}",
         )
         ExitPointCard(
@@ -308,59 +307,6 @@ private fun StatCard(label: String, value: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-    }
-}
-
-@Composable
-private fun BelievabilityCard(pct: Int) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Card)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Правдоподобность образа",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.SansSerif,
-                color = TextDim,
-            )
-            Text(
-                text = "$pct%",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
-                color = TextPrimary,
-                style = TabularNumbers,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        val fraction by animateFloatAsState(
-            targetValue = (pct / 100f).coerceIn(0f, 1f),
-            animationSpec = tween(800),
-            label = "bar",
-        )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(BarTrack),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .height(3.dp)
-                    .background(Accent),
-            )
-        }
     }
 }
 
