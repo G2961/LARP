@@ -1,0 +1,32 @@
+# --- Gradle / сборки ---
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk.idsig
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Машинно-зависимые пути SDK
+android/local.properties
+
+# Копия AAR (бэкап) — рабочая версия в libs/
+android/app/libs/*.bak
+
+# --- awg-upstream: клон апстрима и артефакты его сборки ---
+awg-upstream/amneziawg-android/
+awg-upstream/awg31.apk
+awg-upstream/classes.jar
+awg-upstream/build_classes/
+
+# --- IDE / ОС ---
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+
+# --- Логи / временные файлы анализа ---
+*.log
+*.tmp

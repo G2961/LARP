@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>LARP</title>
+<style>
+:root{
+  --bg:#000;
+  --sheet:#1c1c1c;
+  --card:#141414;
+  --off:#1f1f1f;
+  --text:#fff;
+  --dim:#a8a8a8;
+  --accent:#ff6b35;
+  --accent-d:#f0501f;
+  --ease:cubic-bezier(.3,.9,.3,1);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font-family:Roboto,"Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif;overflow:hidden}
+.app{height:100%;overflow-y:auto;overflow-x:hidden;max-width:480px;margin:0 auto;display:flex;flex-direction:column;
+  padding:max(18px,env(safe-area-inset-top)) 22px 0;position:relative}
+
+/* top bar */
+.top{display:flex;justify-content:space-between;align-items:flex-start}
+.brand b{display:block;font-size:30px;font-weight:700;letter-spacing:-.03em;line-height:1}
+.brand span{display:block;margin-top:2px;font-size:13px;font-weight:700;letter-spacing:-.01em}
+.icons{display:flex;gap:28px;align-items:center;padding-top:6px}
+.icons i{font-style:normal;font-weight:500;font-size:24px}
+.burger{width:28px;height:20px;position:relative}
+.burger:before,.burger:after,.burger span{content:"";position:absolute;left:0;right:0;height:2px;background:#fff}
+.burger:before{top:0}.burger span{top:9px}.burger:after{bottom:0}
+
+/* logo: flat two-tone stripes, no glow */
+.stage{margin-top:clamp(14px,4vh,60px);text-align:center}
+.eyebrow{font-size:11px;letter-spacing:.3em;font-weight:700;color:var(--accent);min-height:14px;
+  transition:opacity .3s}
+.logo{margin:12px 0 0;font-size:clamp(64px,min(25vw,13vh),116px);font-weight:900;letter-spacing:-.03em;line-height:1;
+  background:repeating-linear-gradient(105deg,var(--accent) 0 9px,var(--accent-d) 9px 18px);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  transition:opacity .3s}
+.app[data-s="off"] .logo{background:repeating-linear-gradient(105deg,#6b6b6b 0 9px,#585858 9px 18px);
+  -webkit-background-clip:text;background-clip:text}
+.app[data-s="off"] .eyebrow{opacity:0}
+
+/* toggle: flat */
+.toggle-wrap{display:flex;justify-content:center;margin-top:clamp(14px,4vh,60px)}
+.toggle{width:194px;height:97px;border-radius:49px;border:0;padding:0;position:relative;cursor:pointer;
+  background:var(--off);transition:background .25s}
+.knob{position:absolute;top:8px;left:8px;width:81px;height:81px;border-radius:50%;background:#fff;
+  transition:transform .3s var(--ease)}
+.app[data-s="checking"] .toggle,.app[data-s="connecting"] .toggle,.app[data-s="on"] .toggle{background:var(--accent)}
+.app[data-s="checking"] .knob,.app[data-s="connecting"] .knob,.app[data-s="on"] .knob{transform:translateX(97px)}
+
+/* status */
+.status{text-align:center;margin-top:clamp(14px,3vh,34px)}
+.status h2{margin:0;font-size:25px;font-weight:700;transition:opacity .2s}
+.status p{margin:10px 0 0;font-size:19px;line-height:1.3;min-height:1.3em;transition:opacity .2s}
+.status em{font-style:normal;color:var(--accent);font-weight:700}
+.fade{opacity:0}
+
+/* cards: flat, show only when connected */
+.cards{margin-top:auto;display:grid;gap:8px;padding-top:12px;padding-bottom:calc(var(--peek,96px) + 12px);
+  opacity:0;transform:translateY(12px);pointer-events:none;
+  transition:opacity .3s,transform .3s var(--ease)}
+.app[data-s="on"] .cards{opacity:1;transform:none}
+.card{display:flex;justify-content:space-between;align-items:center;gap:12px;
+  background:var(--card);border-radius:14px;padding:12px 16px;font-size:14px}
+.card span{color:var(--dim);font-weight:500}
+.card b{font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:3px;background:#2a2a2a;margin-top:10px}
+.bar div{height:100%;width:90%;background:var(--accent);transition:width .8s var(--ease)}
+
+/* bottom sheet */
+.sheet{position:fixed;left:0;right:0;bottom:0;max-width:480px;margin:0 auto;background:var(--sheet);
+  border-radius:28px 28px 0 0;padding:14px 22px max(20px,env(safe-area-inset-bottom));touch-action:none;
+  transform:translateY(calc(100% - var(--peek,96px)));transition:transform .35s var(--ease)}
+.sheet.open{transform:none}
+.sheet.drag{transition:none}
+.grab{width:26px;height:3px;border-radius:2px;background:#fff;margin:0 auto 16px}
+.sheet h3{margin:0;font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline}
+.cur{font-size:15px;color:var(--accent);font-weight:700}
+.hint{margin:6px 0 16px;font-size:14px;color:var(--dim);line-height:1.35}
+.modes{display:grid;gap:8px}
+.mode{display:flex;align-items:center;gap:14px;background:#262626;border:0;border-radius:14px;
+  padding:14px 16px;color:#fff;text-align:left;font:inherit;cursor:pointer}
+.mode b{display:block;font-size:16px;font-weight:700}
+.mode small{display:block;margin-top:3px;color:var(--dim);font-size:13px;line-height:1.3}
+.dot{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid #5a5a5a}
+.mode.sel .dot{border-color:var(--accent);background:var(--accent);box-shadow:inset 0 0 0 4px #262626}
+</style>
+</head>
+<body>
+<div class="app" id="app" data-s="off">
+  <div class="top">
+    <div class="brand"><b>LARP</b><span>притворись безобидным</span></div>
+    <div class="icons"><i>?</i><div class="burger"><span></span></div></div>
+  </div>
+
+  <div class="stage">
+    <div class="eyebrow">ИГРАЕШЬ РОЛЬ ОБЫЧНОГО ТРАФИКА</div>
+    <h1 class="logo">LARP</h1>
+  </div>
+
+  <div class="toggle-wrap">
+    <button class="toggle" id="toggle" aria-label="Переключить"><div class="knob"></div></button>
+  </div>
+
+  <div class="status">
+    <h2 id="title">Отключено</h2>
+    <p id="sub">Ты выглядишь подозрительно.</p>
+  </div>
+
+  <div class="cards">
+    <div class="card"><span>Текущая роль</span><b id="role">Подписчик дзен.ру</b></div>
+    <div class="card" style="display:block">
+      <div style="display:flex;justify-content:space-between"><span>Правдоподобность образа</span><b id="pl">90%</b></div>
+      <div class="bar"><div id="plbar"></div></div>
+    </div>
+    <div class="card"><span>Съедено маскировки</span><b id="bytes">↓ 0 КБ · ↑ 0 КБ</b></div>
+    <div class="card"><span>Точка выхода</span><b>Швеция, узел 5</b></div>
+  </div>
+
+  <div class="sheet" id="sheet">
+    <div class="grab"></div>
+    <h3><span>Режим маскировки</span><span class="cur" id="cur">Скучный</span></h3>
+    <p class="hint">Выбери, кем притворяться. Роль подбирается под режим.</p>
+    <div class="modes" id="modes"></div>
+  </div>
+</div>
+
+<script>
+const app=document.getElementById('app'),tg=document.getElementById('toggle'),
+  title=document.getElementById('title'),sub=document.getElementById('sub');
+const S={
+  off:{t:'Отключено',s:'Ты выглядишь подозрительно.'},
+  checking:{t:'Проверка соединения',s:''},
+  connecting:{t:'Подключение',s:'Подбираем костюм…'},
+  on:{t:'Подключено',s:'Добро пожаловать в <em>демократию</em>!'}
+};
+const MODES=[
+  {n:'Скучный',d:'Обычный пользователь. Никто не смотрит.',
+   r:['Подписчик дзен.ру','Покупатель на Авито','Пользователь мессенджера скаМ','Участник движухи']},
+  {n:'Ватный',d:'Рутуб, федеральное ТВ и полное доверие источникам.',
+   r:['Ватный Рутубер','Голосовавший за «Единую Россию»','Зритель федерального ТВ']},
+  {n:'Бабушкин',d:'Одноклассники, рецепты и открытки по четвергам.',
+   r:['Пенсионер в Одноклассниках','Последний выживший в VK','Беженец из Instagram']},
+  {n:'Параноидальный',d:'Максимум шума. Скорость не гарантируем.',r:[]}
+];
+MODES[3].r=MODES.slice(0,3).flatMap(m=>m.r);
+let mode=0;
+let state='off',timers=[],tick=null,down=0,up=0;
+
+function set(n){
+  state=n;
+  title.classList.add('fade');sub.classList.add('fade');
+  setTimeout(()=>{
+    app.dataset.s=n;
+    title.textContent=S[n].t;sub.innerHTML=S[n].s;
+    title.classList.remove('fade');sub.classList.remove('fade');
+  },150);
+}
+function clear(){timers.forEach(clearTimeout);timers=[];clearInterval(tick)}
+function startStats(){
+  down=0;up=0;
+  pickRole();
+  tick=setInterval(()=>{
+    down+=Math.random()*1.4;up+=Math.random()*2.1;
+    document.getElementById('bytes').textContent=
+      '↓ '+down.toFixed(1).replace('.',',')+' КБ · ↑ '+up.toFixed(1).replace('.',',')+' КБ';
+    const p=88+Math.random()*7|0;
+    document.getElementById('pl').textContent=p+'%';
+    document.getElementById('plbar').style.width=p+'%';
+  },900);
+}
+tg.addEventListener('click',()=>{
+  if(state==='off'){
+    clear();set('checking');
+    timers.push(setTimeout(()=>set('connecting'),1200));
+    timers.push(setTimeout(()=>{set('on');startStats()},2600));
+  }else{clear();set('off')}
+});
+
+/* sheet: modes + open/drag */
+const sheet=document.getElementById('sheet'),list=document.getElementById('modes'),cur=document.getElementById('cur');
+function pickRole(){
+  const r=MODES[mode].r;
+  document.getElementById('role').textContent=r[Math.random()*r.length|0];
+}
+function renderModes(){
+  list.innerHTML='';
+  MODES.forEach((m,i)=>{
+    const b=document.createElement('button');
+    b.className='mode'+(i===mode?' sel':'');
+    b.innerHTML='<span class="dot"></span><span><b>'+m.n+'</b><small>'+m.d+'</small></span>';
+    b.onclick=()=>{mode=i;cur.textContent=m.n;renderModes();if(state==='on')pickRole()};
+    list.appendChild(b);
+  });
+}
+renderModes();
+
+let PEEK=96;
+function measure(){
+  const hint=sheet.querySelector('.hint');
+  PEEK=Math.round(hint.offsetTop+hint.offsetHeight+22);
+  document.documentElement.style.setProperty('--peek',PEEK+'px');
+}
+measure();
+addEventListener('resize',measure);
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(measure);
+let open=false,startY=0,dy=0,dragging=false,moved=false;
+function setOpen(v){open=v;sheet.classList.toggle('open',v);sheet.style.transform=''}
+sheet.addEventListener('pointerdown',e=>{
+  if(e.target.closest('.mode'))return;
+  dragging=true;moved=false;startY=e.clientY;dy=0;
+  sheet.classList.add('drag');sheet.setPointerCapture(e.pointerId);
+});
+sheet.addEventListener('pointermove',e=>{
+  if(!dragging)return;
+  dy=e.clientY-startY;if(Math.abs(dy)>6)moved=true;
+  const h=sheet.offsetHeight,base=open?0:h-PEEK;
+  sheet.style.transform='translateY('+Math.min(h-PEEK,Math.max(0,base+dy))+'px)';
+});
+sheet.addEventListener('pointerup',()=>{
+  if(!dragging)return;
+  dragging=false;sheet.classList.remove('drag');
+  if(!moved){setOpen(!open);return}
+  setOpen(open?dy<80:dy<-60);
+});
+sheet.addEventListener('pointercancel',()=>{
+  dragging=false;sheet.classList.remove('drag');setOpen(open);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+package ru.larp.warp.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Палитра larp.html (плоский стиль, без градиентов и свечения)
+val Bg = Color(0xFF000000)
+val Sheet = Color(0xFF1C1C1C)
+val Card = Color(0xFF141414)
+val CardMode = Color(0xFF262626)
+val Off = Color(0xFF1F1F1F)
+val TextPrimary = Color(0xFFFFFFFF)
+val TextDim = Color(0xFFA8A8A8)
+val TextFaint = Color(0xFF555555)
+val Accent = Color(0xFFFF6B35)
+val AccentDark = Color(0xFFF0501F)
+val StripeOff = Color(0xFF6B6B6B)
+val StripeOffDark = Color(0xFF585858)
+val BarTrack = Color(0xFF2A2A2A)
+val CardBorder = Color(0xFF242424)
+val CardActiveBg = Color(0xFF1A1410)
+val BadgeBg = Color(0xFF2B1912)
+val DangerDim = Color(0xFFE05555)
+val DotBorder = Color(0xFF5A5A5A)
+val StatusOk = Color(0xFF7FDC7F)
+val StatusError = Color(0xFFFF6B6B)
+val Remove = Color(0xFF666666)
+val ConfigText = Color(0xFFEEEEEE)

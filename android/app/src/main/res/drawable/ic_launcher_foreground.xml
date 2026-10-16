@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Foreground для adaptive launcher icon: логотип LARP по центру.
+     Bitmap 432×432 вписывается системой в 108dp область foreground. -->
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/ic_launcher_foreground_logo"
+    android:gravity="center" />

@@ -1,0 +1,842 @@
+package ru.larp.warp.ui.main
+
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import ru.larp.warp.data.Profile
+import ru.larp.warp.data.WarpEndpoints
+import ru.larp.warp.data.WarpRegistrar
+import ru.larp.warp.ui.theme.Accent
+import ru.larp.warp.ui.theme.BadgeBg
+import ru.larp.warp.ui.theme.Bg
+import ru.larp.warp.ui.theme.Card
+import ru.larp.warp.ui.theme.CardActiveBg
+import ru.larp.warp.ui.theme.CardBorder
+import ru.larp.warp.ui.theme.DangerDim
+import ru.larp.warp.ui.theme.DotBorder
+import ru.larp.warp.ui.theme.MonoConfig
+import ru.larp.warp.ui.theme.StatusError
+import ru.larp.warp.ui.theme.StatusOk
+import ru.larp.warp.ui.theme.TabularNumbers
+import ru.larp.warp.ui.theme.TextDim
+import ru.larp.warp.ui.theme.TextFaint
+import ru.larp.warp.ui.theme.TextPrimary
+
+@Composable
+fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
+    val profiles by viewModel.profiles.collectAsState()
+    val activeId by viewModel.activeProfileId.collectAsState()
+    val status by viewModel.importStatus.collectAsState()
+
+    var manualInputExpanded by rememberSaveable { mutableStateOf(false) }
+    var configText by rememberSaveable { mutableStateOf("") }
+    var profileToDelete by remember { mutableStateOf<Profile?>(null) }
+
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val fileName = queryFileName(context, uri) ?: "файл.conf"
+                val text = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val maxBytes = 512 * 1024
+                        val bytes = stream.readNBytes(maxBytes + 1)
+                        if (bytes.size > maxBytes) null else String(bytes, Charsets.UTF_8)
+                    }
+                }.getOrNull()
+
+                if (text == null) {
+                    viewModel.importConfig("", "файл превышает 512 КБ")
+                } else {
+                    viewModel.importConfig(text, fileName)
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Bg,
+        contentColor = TextPrimary,
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(10.dp))
+
+            // Верхняя навигационная панель
+            SettingsHeader(onBack = onBack)
+
+            Spacer(Modifier.height(20.dp))
+
+            // Блок статуса импорта (если есть)
+            ImportStatusBanner(status = status)
+
+            // Секция добавления конфига (быстрые кнопки)
+            SectionTitle(title = "Добавить конфигурацию")
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ActionCard(
+                    title = "Выбрать .conf",
+                    subtitle = "Открыть файл",
+                    icon = Icons.Default.Description,
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.weight(1f),
+                )
+                ActionCard(
+                    title = "Из буфера",
+                    subtitle = "Вставить текст",
+                    icon = Icons.Default.ContentPaste,
+                    onClick = {
+                        val clip = clipboardManager.getText()?.text.orEmpty().trim()
+                        if (clip.isNotEmpty()) {
+                            viewModel.importConfig(clip, "буфер обмена")
+                        } else {
+                            viewModel.importConfig("", "Буфер обмена пуст")
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Переключатель ручного ввода
+            ManualInputToggle(
+                expanded = manualInputExpanded,
+                onToggle = { manualInputExpanded = !manualInputExpanded },
+            )
+
+            // Раскрывающееся терминальное поле ввода
+            AnimatedVisibility(
+                visible = manualInputExpanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(Modifier.padding(top = 10.dp)) {
+                    ManualConfigInput(
+                        value = configText,
+                        onValueChange = { configText = it },
+                        onSubmit = {
+                            val ok = viewModel.importConfig(configText, "вставлен вручную")
+                            if (ok) {
+                                configText = ""
+                                manualInputExpanded = false
+                            }
+                        },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+
+            // Секция списка профилей
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SectionTitle(title = "Импортированные туннели")
+                if (profiles.isNotEmpty()) {
+                    Text(
+                        text = "${profiles.size}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextDim,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (profiles.isEmpty()) {
+                EmptyProfilesCard(onPickFile = { filePicker.launch(arrayOf("*/*")) })
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    profiles.forEach { profile ->
+                        val isActive = profile.id == activeId
+                        ProfileCard(
+                            profile = profile,
+                            isActive = isActive,
+                            onSelect = { viewModel.setActiveProfile(profile.id) },
+                            onDelete = { profileToDelete = profile },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            // Секция точки выхода WARP (эндпоинт + колокация)
+            EndpointSection(viewModel)
+
+            Spacer(Modifier.height(32.dp))
+        }
+
+        // Диалог подтверждения удаления профиля
+        profileToDelete?.let { target ->
+            AlertDialog(
+                onDismissRequest = { profileToDelete = null },
+                containerColor = Color(0xFF1A1A1A),
+                title = {
+                    Text(
+                        text = "Удалить туннель?",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Конфигурация «${target.name}» будет безвозвратно удалена из памяти приложения.",
+                        fontSize = 14.sp,
+                        color = TextDim,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.removeProfile(target.id)
+                        profileToDelete = null
+                    }) {
+                        Text(text = "Удалить", color = DangerDim, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { profileToDelete = null }) {
+                        Text(text = "Отмена", color = TextDim)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsHeader(onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF161616))
+                .border(1.dp, CardBorder, CircleShape)
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Назад",
+                tint = TextPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        Column {
+            Text(
+                text = "Туннели и конфиги",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+                color = TextPrimary,
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = "AmneziaWG / WireGuard",
+                fontSize = 12.sp,
+                color = TextDim,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(
+        text = title,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.SansSerif,
+        color = TextDim,
+    )
+}
+
+@Composable
+private fun ActionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(BadgeBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Accent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = TextDim,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManualInputToggle(expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (expanded) "Скрыть ввод текста" else "Ввести конфигурацию вручную",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = Accent,
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = null,
+            tint = Accent,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun ManualConfigInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 120.dp, max = 240.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0C0C0C))
+                .border(1.dp, Color(0xFF1E1E1E), RoundedCornerShape(10.dp))
+                .padding(12.dp),
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = "[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = server:port",
+                    style = MonoConfig,
+                    color = Color(0xFF4A4A4A),
+                    lineHeight = 17.sp,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = MonoConfig,
+                cursorBrush = SolidColor(Accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Accent)
+                .clickable(enabled = value.isNotBlank(), onClick = onSubmit)
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Импортировать в туннели",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileCard(
+    profile: Profile,
+    isActive: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val protocol = detectProtocol(profile.text)
+    val endpoint = extractEndpoint(profile.text)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isActive) CardActiveBg else Card)
+            .border(
+                width = if (isActive) 1.5.dp else 1.dp,
+                color = if (isActive) Accent else CardBorder,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Радио-индикатор выбора
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .border(2.dp, if (isActive) Accent else DotBorder, CircleShape)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(Accent),
+                )
+            }
+        }
+
+        // Данные профиля
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = profile.name,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // Бейдж протокола (AWG / WG)
+                ProtocolBadge(protocol = protocol)
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = endpoint,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    style = TabularNumbers,
+                    color = TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isActive) {
+                    Text(
+                        text = "• АКТИВЕН",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Accent,
+                    )
+                }
+            }
+        }
+
+        // Кнопка удаления
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDelete),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.DeleteOutline,
+                contentDescription = "Удалить",
+                tint = Color(0xFF6E6E6E),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProtocolBadge(protocol: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (protocol == "AWG") BadgeBg else Color(0xFF202020))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = protocol,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (protocol == "AWG") Accent else Color(0xFFA0A0A0),
+        )
+    }
+}
+
+@Composable
+private fun EmptyProfilesCard(onPickFile: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Нет добавленных профилей",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Загрузите файл .conf или вставьте готовый ключ из буфера обмена выше.",
+            fontSize = 13.sp,
+            color = TextDim,
+            textAlign = TextAlign.Center,
+            lineHeight = 18.sp,
+        )
+    }
+}
+
+@Composable
+private fun ImportStatusBanner(status: ImportStatus?) {
+    if (status == null) return
+
+    val isOk = status is ImportStatus.Ok
+    val text = when (status) {
+        is ImportStatus.Ok -> status.message
+        is ImportStatus.Error -> status.message
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isOk) Color(0xFF132516) else Color(0xFF281313))
+            .border(1.dp, if (isOk) Color(0xFF2A5330) else Color(0xFF5E2626), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (isOk) Icons.Default.Check else Icons.Default.Close,
+            contentDescription = null,
+            tint = if (isOk) StatusOk else StatusError,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (isOk) StatusOk else StatusError,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun EndpointSection(viewModel: LarpViewModel) {
+    val selected by viewModel.warpEndpoint.collectAsState()
+    val scan by viewModel.scanState.collectAsState()
+    val toggleState by viewModel.toggleState.collectAsState()
+
+    SectionTitle(title = "Точка выхода (колокация)")
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = "WARP — anycast: конкретный PoP (DME, ARN, …) зависит от маршрута до выбранного IP:порт. " +
+            "Скан поднимает туннель к каждому кандидату, замеряет handshake и узнаёт реальную коло.",
+        fontSize = 12.sp,
+        color = TextDim,
+        lineHeight = 16.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        WarpEndpoints.CANDIDATES.forEach { candidate ->
+            val isSelected = selected == candidate.endpoint ||
+                (selected == null && candidate.endpoint == WarpRegistrar.DEFAULT_ENDPOINT)
+            val probe = scan.results[candidate.endpoint]
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { viewModel.selectWarpEndpoint(candidate.endpoint) }
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Радио-индикатор
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, if (isSelected) Accent else DotBorder, CircleShape)
+                        .padding(4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Box(Modifier.fillMaxSize().clip(CircleShape).background(Accent))
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = candidate.endpoint,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        color = if (isSelected) TextPrimary else TextDim,
+                        style = TabularNumbers,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = candidate.note,
+                        fontSize = 11.sp,
+                        color = TextFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Статус последнего скана
+                when {
+                    probe != null && probe.reachable -> Text(
+                        text = buildString {
+                            append("✓ ")
+                            append(probe.latencyMs)
+                            append(" мс")
+                            probe.colo?.let { append(" · ").append(it) }
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = StatusOk,
+                        style = TabularNumbers,
+                    )
+                    probe != null -> Text(
+                        text = "✗ ${probe.error ?: "нет ответа"}",
+                        fontSize = 11.sp,
+                        color = StatusError,
+                    )
+                    else -> Text(
+                        text = "— не проверен",
+                        fontSize = 11.sp,
+                        color = TextFaint,
+                    )
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    if (scan.running) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BadgeBg)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Скан: проверка ${scan.currentIndex}/${scan.totalCount}…",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Accent,
+                style = TabularNumbers,
+            )
+            Text(
+                text = "Отменить",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextDim,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = viewModel::cancelEndpointScan)
+                    .padding(4.dp),
+            )
+        }
+    } else {
+        val tunnelBusy = toggleState == ToggleState.ON ||
+            toggleState == ToggleState.CONNECTING || toggleState == ToggleState.CHECKING
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (tunnelBusy) Card else Accent)
+                .clickable(enabled = !tunnelBusy, onClick = viewModel::startEndpointScan)
+                .padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (tunnelBusy) "Скан недоступен при включённом туннеле" else "Сканировать эндпоинты",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (tunnelBusy) TextDim else Color.White,
+            )
+        }
+    }
+}
+
+private fun detectProtocol(config: String): String {
+    val isAwg = Regex("\\[Interface\\][^\\[]*(Jc|H1|S1|Jmin|Jmax)\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(config)
+    return if (isAwg) "AWG" else "WG"
+}
+
+private fun extractEndpoint(config: String): String {
+    return Regex("Endpoint\\s*=\\s*([^\\s\\n]+)", RegexOption.IGNORE_CASE)
+        .find(config)?.groupValues?.get(1)?.trim() ?: "Без эндпоинта"
+}
+
+private fun queryFileName(context: android.content.Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex != -1 && cursor.moveToFirst()) {
+                cursor.getString(nameIndex)
+            } else null
+        }
+    }.getOrNull()
+}
