@@ -1,6 +1,7 @@
 package ru.larp.warp.ui.main
 
 import android.graphics.Bitmap
+import android.graphics.Canvas as GCanvas
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -106,7 +107,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-private fun drawCentered(nc: Canvas, width: Int, height: Int, paint: Paint) {
+private fun drawCentered(nc: GCanvas, width: Int, height: Int, paint: Paint) {
     val textWidth = paint.measureText(LOGO_TEXT)
     val x = (width - textWidth) / 2f
     val baseline = height * 0.775f
