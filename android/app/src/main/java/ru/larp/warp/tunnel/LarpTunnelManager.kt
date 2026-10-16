@@ -89,10 +89,18 @@ class LarpTunnelManager(private val context: Context) {
         private const val DEAD_WINDOW_MS = 2_500L
 
         /**
-         * Минимальный исходящий трафик за окно тишины, чтобы считать его «живым».
-         * Отфильтровывает keepalive-пакеты (PersistentKeepalive): полностью
-         * неактивный туннель шлёт ~32 байта раз в 25 секунд и не должен
-         * провоцировать ложные переподключения.
+         * Ответный handshake-пакет WireGuard весит 92 байта. Если после
+         * подключения rx так и не вырос выше этого порога, данные через
+         * туннель реально не ходят, даже если handshake «прошёл».
+         */
+        private const val HANDSHAKE_RX_FLOOR = 128L
+
+        /**
+         * Минимальный исходящий трафик за окно тишины для критерия
+         * «шлём, но не получаем». Отфильтровывает keepalive-пакеты
+         * (PersistentKeepalive): полностью неактивный туннель шлёт
+         * ~32 байта раз в 25 секунд и не должен провоцировать
+         * ложные переподключения.
          */
         private const val MIN_TX_FOR_DEAD = 512L
         private const val HANDSHAKE_TIMEOUT_MS = 12_000L
@@ -193,9 +201,13 @@ class LarpTunnelManager(private val context: Context) {
 
     /**
      * Вотчдог входящего трафика: стартует ровно с момента «Подключено».
-     * Если rx не растёт DEAD_WINDOW_MS при активной отдаче трафика —
-     * выполняется один ретрай тем же конфигом; если и он не помог —
-     * туннель отключается с сообщением пользователю.
+     * Два критерия мёртвого туннеля:
+     *  1) rx так и не превысил размер handshake-пакета — соединение
+     *     «установилось», но данные не идут (типично после сворачивания
+     *     приложения или смены сети);
+     *  2) rx не растёт при активной отдаче трафика — путь умер посреди работы.
+     * В обоих случаях выполняется один ретрай тем же конфигом; если и он
+     * не помог (rx снова не пошёл дальше handshake) — туннель отключается.
      */
     private fun startWatchdog() {
         stopWatchdog()
@@ -211,22 +223,34 @@ class LarpTunnelManager(private val context: Context) {
                 delay(500)
                 val rx = _stats.value.rxBytes
                 val tx = _stats.value.txBytes
+                val now = System.currentTimeMillis()
 
                 if (rx > lastRx) {
-                    // Входящий трафик идёт — туннель жив
+                    // Входящий трафик идёт
+                    if (rx > HANDSHAKE_RX_FLOOR) {
+                        // Реальные данные ходят — туннель жив, сбрасываем окно тишины
+                        silenceSince = now
+                        txAtSilenceStart = tx
+                    }
                     lastRx = rx
-                    silenceSince = System.currentTimeMillis()
-                    txAtSilenceStart = tx
                     continue
                 }
 
-                // rx стоит. Смертельно тихо, только если в это время реально
-                // шлют данные (иначе это просто неактивный туннель)
-                val txDuringSilence = tx - txAtSilenceStart
-                val silentMs = System.currentTimeMillis() - silenceSince
-                if (txDuringSilence < MIN_TX_FOR_DEAD || silentMs < DEAD_WINDOW_MS) continue
+                // rx стоит. Мёртвым считаем:
+                // - застряли на handshake (rx <= HANDSHAKE_RX_FLOOR) — без всяких
+                //   требований к tx: так выглядит туннель, «пропавший» в фоне;
+                // - либо шлём заметные данные, а назад ничего не возвращается.
+                val stuckAtHandshake = rx <= HANDSHAKE_RX_FLOOR
+                val txImbalance = (tx - txAtSilenceStart) >= MIN_TX_FOR_DEAD
+                val silentMs = now - silenceSince
+                if (!stuckAtHandshake && !txImbalance) continue
+                if (silentMs < DEAD_WINDOW_MS) continue
 
-                Log.w(tag, "No rx for ${silentMs}ms while tx=$txDuringSilence — tunnel considered dead")
+                Log.w(
+                    tag,
+                    "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txDelta=${tx - txAtSilenceStart}, silent ${silentMs}ms)",
+                )
+
                 if (retryAttempted) {
                     Log.w(tag, "Retry already used — stopping tunnel")
                     hardStop(
