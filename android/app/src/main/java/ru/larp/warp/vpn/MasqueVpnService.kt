@@ -50,6 +50,19 @@ object MasqueRuntime {
 class MasqueVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Сервис работает в главном потоке процесса: любое исключение здесь
+        // валит всё приложение, поэтому глотаем всё с диагностикой
+        return try {
+            handleStart(intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "onStartCommand failed", t)
+            MasqueRuntime.onFdFailed()
+            stopSelf()
+            START_NOT_STICKY
+        }
+    }
+
+    private fun handleStart(intent: Intent?): Int {
         if (intent?.action == MasqueRuntime.ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY

@@ -289,6 +289,10 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
             EndpointSection(viewModel)
 
             Spacer(Modifier.height(32.dp))
+
+            DiagnosticsSection()
+
+            Spacer(Modifier.height(32.dp))
         }
 
         // Диалог переименования профиля
@@ -796,6 +800,60 @@ private fun ImportStatusBanner(status: ImportStatus?) {
             color = StatusError,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun DiagnosticsSection() {
+    // Перечитываем при каждом входе на экран
+    var crash by remember { mutableStateOf(ru.larp.warp.LarpApp.lastCrashSummary()) }
+
+    SectionTitle(title = "Диагностика")
+    Spacer(Modifier.height(10.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        if (crash == null) {
+            Text(
+                text = "Сбоев не зафиксировано.",
+                fontSize = 13.sp,
+                color = TextFaint,
+            )
+        } else {
+            Text(
+                text = "Последний сбой:",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = crash.orEmpty(),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = StatusError,
+                lineHeight = 15.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Очистить лог",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        ru.larp.warp.LarpApp.clearCrashLog()
+                        crash = null
+                    }
+                    .padding(vertical = 4.dp),
+            )
+        }
     }
 }
 
