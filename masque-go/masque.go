@@ -62,17 +62,17 @@ func Register(deviceModel string, deviceName string) (string, error) {
 		return "", fmt.Errorf("регистрация в WARP не удалась: %w", err)
 	}
 
-	priv, pub, err := generateEcKeyPair()
+	privDER, pubDER, privKey, err := generateEcKeyPair()
 	if err != nil {
 		return "", fmt.Errorf("генерация ключа не удалась: %w", err)
 	}
 
-	updated, err := api.EnrollKey(accountData.ID, accountData.Token, pub, deviceName)
+	updated, err := api.EnrollKey(accountData.ID, accountData.Token, pubDER, deviceName)
 	if err != nil {
 		return "", fmt.Errorf("enroll ключа не удался: %w", err)
 	}
 
-	cfg := buildConfig(priv, updated, accountData.Token)
+	cfg := buildConfig(privKey, updated, accountData.Token)
 	out, err := json.Marshal(cfg)
 	if err != nil {
 		return "", fmt.Errorf("сериализация конфига не удалась: %w", err)
@@ -109,8 +109,7 @@ func Enroll(configJSON string, deviceName string) (string, error) {
 		return "", fmt.Errorf("enroll ключа не удался: %w", err)
 	}
 
-	fresh := buildConfig(priv, updated, cfg.AccessToken)
-	out, err := json.Marshal(fresh)
+	fresh := buildConfig(priv, updated, cfg.AccessToken)	out, err := json.Marshal(fresh)
 	if err != nil {
 		return "", fmt.Errorf("сериализация конфига не удалась: %w", err)
 	}
@@ -224,7 +223,7 @@ func parseConfig(configJSON string) (*config.Config, error) {
 
 // buildConfig повторяет маппинг из cmd/register.go usque: в эндпоинтах
 // приходит мусор вида "162.159.198.1:0" и "[2606:...]:0" — отрезаем порты.
-func buildConfig(privKey []byte, account *models.AccountData, token string) config.Config {
+func buildConfig(privKey *ecdsa.PrivateKey, account *models.AccountData, token string) config.Config {
 	peer := account.Config.Peers[0]
 
 	endpointV4 := peer.Endpoint.V4
@@ -236,8 +235,13 @@ func buildConfig(privKey []byte, account *models.AccountData, token string) conf
 		endpointV6 = endpointV6[1 : len(endpointV6)-3]
 	}
 
+	privDER, err := x509.MarshalECPrivateKey(privKey)
+	if err != nil {
+		privDER = nil
+	}
+
 	return config.Config{
-		PrivateKey:     base64.StdEncoding.EncodeToString(privKey),
+		PrivateKey:     base64.StdEncoding.EncodeToString(privDER),
 		EndpointV4:     endpointV4,
 		EndpointV6:     endpointV6,
 		EndpointH2V4:   config.DefaultEndpointH2V4,
@@ -250,20 +254,20 @@ func buildConfig(privKey []byte, account *models.AccountData, token string) conf
 	}
 }
 
-func generateEcKeyPair() ([]byte, []byte, error) {
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func generateEcKeyPair() (privDER []byte, pubDER []byte, privKey *ecdsa.PrivateKey, err error) {
+	privKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	privDER, err := x509.MarshalECPrivateKey(privKey)
+	privDER, err = x509.MarshalECPrivateKey(privKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	pubDER, err := x509.MarshalPKIXPublicKey(&privKey.PublicKey)
+	pubDER, err = x509.MarshalPKIXPublicKey(&privKey.PublicKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return privDER, pubDER, nil
+	return privDER, pubDER, privKey, nil
 }
 
 func generateCert(privKey *ecdsa.PrivateKey) ([][]byte, error) {
