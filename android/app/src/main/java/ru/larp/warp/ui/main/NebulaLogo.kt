@@ -1,6 +1,12 @@
 package ru.larp.warp.ui.main
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -17,25 +23,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
@@ -43,24 +32,38 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Порт LogoView из официального клиента 1.1.1.1: внутри надписи-маски «LARP»
- * плывёт периодичная облачная текстура (fBm value noise + двухступенчатый
- * domain warp), цикл 60 секунд, linear, бесконечно.
+ * Порт LogoView из официального клиента 1.1.1.1: внутри надписи «LARP»
+ * плывёт периодичная облачная текстура (fBm value noise + domain warp),
+ * цикл 60 секунд, linear, бесконечно.
  *
+ * Заливка — BitmapShader(REPEAT) с матрицей сдвига прямо в тексте:
+ * без blend-режимов и offscreen-слоёв, максимально дружелюбно к GPU.
  * Текстура генерируется один раз в фоне: растр 640x170 в шумовом
- * пространстве 1200x320, периодичном по X — стык бесконечной ленты бесшовный.
+ * пространстве 1200x320, периодичном по X — стык ленты бесшовный.
  */
 private const val NOISE_W = 1200f
 private const val NOISE_H = 320f
 private const val CYCLE_MS = 60_000
 private const val LOGO_TEXT = "LARP"
+private const val TEX_W = 640
+private const val TEX_H = 170
 
 @Composable
 fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
-    var nebula by remember { mutableStateOf<Bitmap?>(null) }
+    var textures by remember { mutableStateOf<Pair<Bitmap, Bitmap>?>(null) }
     LaunchedEffect(Unit) {
-        nebula = withContext(Dispatchers.Default) {
-            runCatching { buildNebulaBitmap(seed = 20261016L, width = 640, height = 170) }.getOrNull()
+        textures = withContext(Dispatchers.Default) {
+            runCatching {
+                val color = buildNebulaBitmap(seed = 20261016L, width = TEX_W, height = TEX_H)
+                // Монохромная копия для выключенного состояния
+                val gray = Bitmap.createBitmap(TEX_W, TEX_H, Bitmap.Config.ARGB_8888)
+                val c = Canvas(gray)
+                val dim = Paint().apply {
+                    colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(0f) })
+                }
+                c.drawBitmap(color, 0f, 0f, dim)
+                color to gray
+            }.getOrNull()
         }
     }
     val phase by rememberInfiniteTransition(label = "nebula").animateFloat(
@@ -72,81 +75,55 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
         ),
         label = "phase",
     )
-    val textMeasurer = rememberTextMeasurer()
-
-    val image = nebula?.asImageBitmap()
-    val dimFilter = remember {
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-    }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(3.75f)
-            .graphicsLayer {
-                // Маска через DstIn требует offscreen-слоя, иначе она зацепит
-                // фон экрана
-                compositingStrategy = CompositingStrategy.Offscreen
-            },
+            .aspectRatio(3.75f),
     ) {
         val w = size.width.roundToInt()
         val h = size.height.roundToInt()
         if (w == 0 || h == 0) return@Canvas
 
-        // Метрика надписи: высота букв ~0.67 от высоты холста, лёгкий трекинг
-        val textStyle = TextStyle(
-            fontSize = (h * 0.672f).toSp(),
-            fontWeight = FontWeight.Black,
-            fontFamily = FontFamily.SansSerif,
-            letterSpacing = 0.02f.em,
-        )
-        val measured = textMeasurer.measure(
-            text = AnnotatedString(LOGO_TEXT),
-            style = textStyle,
-            maxLines = 1,
-        )
-        val topLeft = Offset(
-            x = (w - measured.size.width) / 2f,
-            y = (h - measured.size.height) / 2f,
-        )
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                textSize = h * 0.672f
+                letterSpacing = 0.019f
+            }
+            val pair = textures
+            if (pair == null) {
+                // Подложка, пока текстура не готова
+                textPaint.color = 0xFF161616.toInt()
+                drawCentered(nc, w, h, textPaint)
+                return@drawIntoCanvas
+            }
 
-        // Тёмная подложка букв — видна до готовности текстуры
-        drawText(textLayoutResult = measured, color = Color(0xFF161616), topLeft = topLeft)
-
-        if (image != null) {
             val stripOffset = -(phase * w).roundToInt()
-            val alpha = if (active) 1f else 0.45f
-            val filter = if (active) null else dimFilter
-            val src = IntSize(image.width, image.height)
-            drawImage(
-                image = image,
-                srcOffset = IntOffset.Zero,
-                srcSize = src,
-                dstOffset = IntOffset(stripOffset, 0),
-                dstSize = IntSize(w, h),
-                alpha = alpha,
-                colorFilter = filter,
-                filterQuality = FilterQuality.Medium,
+            val bitmap = if (active) pair.first else pair.second
+            val shader = android.graphics.BitmapShader(
+                bitmap,
+                Shader.TileMode.REPEAT,
+                Shader.TileMode.CLAMP,
             )
-            drawImage(
-                image = image,
-                srcOffset = IntOffset.Zero,
-                srcSize = src,
-                dstOffset = IntOffset(stripOffset + w, 0),
-                dstSize = IntSize(w, h),
-                alpha = alpha,
-                colorFilter = filter,
-                filterQuality = FilterQuality.Medium,
-            )
-            // Маска: остаётся только то, что под буквами
-            drawText(
-                textLayoutResult = measured,
-                color = Color.White,
-                topLeft = topLeft,
-                blendMode = BlendMode.DstIn,
-            )
+            val matrix = android.graphics.Matrix().apply {
+                postScale(w / TEX_W.toFloat(), h / TEX_H.toFloat())
+                postTranslate(stripOffset.toFloat(), 0f)
+            }
+            shader.setLocalMatrix(matrix)
+            textPaint.shader = shader
+            textPaint.alpha = if (active) 255 else 115
+            drawCentered(nc, w, h, textPaint)
         }
     }
+}
+
+private fun drawCentered(nc: Canvas, width: Int, height: Int, paint: Paint) {
+    val textWidth = paint.measureText(LOGO_TEXT)
+    val x = (width - textWidth) / 2f
+    val baseline = height * 0.775f
+    nc.drawText(LOGO_TEXT, x, baseline, paint)
 }
 
 // --- Генерация периодичной небулы (порт JS-алгоритма) ------------------------
