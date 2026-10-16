@@ -10,27 +10,36 @@ class RolesTest {
 
     @Test
     fun rolesCollectionIsRichAndDistinct() {
-        assertTrue("Ролей должно быть более 100", Roles.ALL.size >= 100)
+        // Список сокращён до тематики блокировок/политики, но не пустой
+        assertTrue("Ролей должно быть не менее 50", Roles.ALL.size >= 50)
         val duplicates = Roles.ALL.groupingBy { it }.eachCount().filter { it.value > 1 }
         assertTrue("Дубликатов быть не должно: $duplicates", duplicates.isEmpty())
     }
 
     @Test
-    fun originalRolesFromLarpHtmlPreserved() {
-        val original = listOf(
-            "Подписчик дзен.ру",
-            "Покупатель на Авито",
+    fun keyRolesPreserved() {
+        val key = listOf(
             "Пользователь мессенджера скаМ",
-            "Участник движухи",
-            "Ватный Рутубер",
-            "Голосовавший за «Единую Россию»",
-            "Зритель федерального ТВ",
-            "Пенсионер в Одноклассниках",
             "Последний выживший в VK",
             "Беженец из Instagram",
+            "Школьник в Сферуме под строгим надзором",
+            "Специалист по обходу ТСПУ 6-го разряда",
         )
-        for (role in original) {
+        for (role in key) {
             assertTrue("Роль '$role' должна быть в базе", Roles.ALL.contains(role))
+        }
+    }
+
+    @Test
+    fun unrelatedThemesRemoved() {
+        val removed = listOf(
+            "Подписчик дзен.ру",
+            "Покупатель на Авито",
+            "Тапальщик хомяка в метро на трёх телефонах",
+            "Релокант в пробке на Верхний Ларс",
+        )
+        for (role in removed) {
+            assertFalse("Роль '$role' должна быть удалена", Roles.ALL.contains(role))
         }
     }
 
