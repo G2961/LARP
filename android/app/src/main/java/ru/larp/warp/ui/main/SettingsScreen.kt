@@ -109,6 +109,8 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
     var manualInputExpanded by rememberSaveable { mutableStateOf(false) }
     var configText by rememberSaveable { mutableStateOf("") }
     var profileToDelete by remember { mutableStateOf<Profile?>(null) }
+    var profileToRename by remember { mutableStateOf<Profile?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -250,6 +252,10 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                             tunnelUp = toggleState == ToggleState.ON,
                             onSelect = { viewModel.setActiveProfile(profile.id) },
                             onDelete = { profileToDelete = profile },
+                            onRename = {
+                                renameText = profile.name
+                                profileToRename = profile
+                            },
                         )
                     }
                 }
@@ -261,6 +267,65 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
             EndpointSection(viewModel)
 
             Spacer(Modifier.height(32.dp))
+        }
+
+        // Диалог переименования профиля
+        profileToRename?.let { target ->
+            AlertDialog(
+                onDismissRequest = { profileToRename = null },
+                containerColor = Color(0xFF1A1A1A),
+                title = {
+                    Text(
+                        text = "Переименовать туннель",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            text = "Название видно только в приложении и не меняет сам конфиг.",
+                            fontSize = 13.sp,
+                            color = TextDim,
+                            lineHeight = 17.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        BasicTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it },
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontSize = 14.sp,
+                                color = TextPrimary,
+                            ),
+                            cursorBrush = SolidColor(Accent),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0C0C0C))
+                                .border(1.dp, Color(0xFF1E1E1E), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = renameText.isNotBlank(),
+                        onClick = {
+                            viewModel.renameProfile(target.id, renameText)
+                            profileToRename = null
+                        },
+                    ) {
+                        Text(text = "Сохранить", color = Accent, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { profileToRename = null }) {
+                        Text(text = "Отмена", color = TextDim)
+                    }
+                },
+            )
         }
 
         // Диалог подтверждения удаления профиля
@@ -445,26 +510,31 @@ private fun ManualConfigInput(
         Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp, max = 240.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFF0C0C0C))
                 .border(1.dp, Color(0xFF1E1E1E), RoundedCornerShape(10.dp))
                 .padding(12.dp),
         ) {
+            // Плейсхолдер под текстовым полем
             if (value.isEmpty()) {
                 Text(
                     text = "[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = server:port",
                     style = MonoConfig,
                     color = Color(0xFF4A4A4A),
                     lineHeight = 17.sp,
+                    modifier = Modifier.matchParentSize(),
                 )
             }
+            // Поле на всю высоту области: тап в любое место ставит курсор туда,
+            // куда нажали, а не только в первую строку
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 textStyle = MonoConfig,
                 cursorBrush = SolidColor(Accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 240.dp),
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -494,12 +564,19 @@ private fun ProfileCard(
     tunnelUp: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
+    onRename: () -> Unit,
 ) {
     val endpoint = extractEndpoint(profile.text)
     val isBuiltIn = profile.source == WarpRegistrar.AUTO_SOURCE
     var menuExpanded by remember { mutableStateOf(false) }
 
-    // Плавная анимация при переключении активного туннеля
+    // Плавная анимация при переключении активного туннеля:
+    // предыдущий выбранный слегка сжимается, новый — расширяется до нормального
+    val cardScale by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0.985f,
+        animationSpec = tween(durationMillis = 220),
+        label = "profileCardScale",
+    )
     val cardBg by animateColorAsState(
         targetValue = if (isActive) CardActiveBg else Card,
         animationSpec = tween(durationMillis = 220),
@@ -514,6 +591,10 @@ private fun ProfileCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
             .border(
@@ -587,6 +668,13 @@ private fun ProfileCard(
                         onDismissRequest = { menuExpanded = false },
                         containerColor = Color(0xFF1A1A1A),
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(text = "Переименовать", fontSize = 14.sp, color = TextPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text(text = "Удалить", fontSize = 14.sp, color = DangerDim) },
                             onClick = {
@@ -714,14 +802,20 @@ private fun EndpointSection(viewModel: LarpViewModel) {
         color = TextDim,
         lineHeight = 16.sp,
     )
-    if (!endpointSelectable) {
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим сервером.",
-            fontSize = 12.sp,
-            color = TextFaint,
-            lineHeight = 16.sp,
-        )
+    AnimatedVisibility(
+        visible = !endpointSelectable,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+    ) {
+        Column {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим сервером.",
+                fontSize = 12.sp,
+                color = TextFaint,
+                lineHeight = 16.sp,
+            )
+        }
     }
     Spacer(Modifier.height(10.dp))
 

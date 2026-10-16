@@ -17,7 +17,7 @@ object WarpEndpoints {
     data class Candidate(val endpoint: String, val note: String)
 
     val CANDIDATES: List<Candidate> = listOf(
-        Candidate("engage.cloudflareclient.com:4500", "домен из PortalWG"),
+        Candidate("engage.cloudflareclient.com:4500", "порт по умолчанию"),
         Candidate("engage.cloudflareclient.com:2408", "порт по умолчанию WARP"),
         Candidate("engage.cloudflareclient.com:500", "альтернативный порт"),
         Candidate("engage.cloudflareclient.com:1701", "альтернативный порт"),

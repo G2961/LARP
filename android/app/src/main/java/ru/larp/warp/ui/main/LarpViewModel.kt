@@ -362,6 +362,15 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    fun renameProfile(id: String, rawName: String) {
+        val name = rawName.trim().take(32)
+        if (name.isEmpty()) return
+        viewModelScope.launch {
+            val updated = profiles.value.map { if (it.id == id) it.copy(name = name) else it }
+            profileStore.setProfiles(updated)
+        }
+    }
+
     fun removeProfile(id: String) {
         viewModelScope.launch {
             // Автосгенерированный WARP-профиль удалить нельзя: он пересоздастся

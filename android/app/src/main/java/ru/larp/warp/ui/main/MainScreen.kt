@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -230,20 +231,17 @@ private fun RoleCard(role: String) {
 
 @Composable
 private fun ExitPointCard(label: String, endpoint: String, colo: String?) {
-    // Эндпоинт длинный (домен:порт), поэтому значение переносим под подпись:
-    // в одну строку колокация всегда попадала под эллипсис.
-    Column(
+    // Эндпоинт длинный (домен:порт), поэтому значение переносим под подпись,
+    // а коло прижимаем к правому краю и центрируем по вертикали карточки.
+    Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(Card)
             .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
                 fontSize = 14.sp,
@@ -251,28 +249,29 @@ private fun ExitPointCard(label: String, endpoint: String, colo: String?) {
                 fontFamily = FontFamily.SansSerif,
                 color = TextDim,
             )
-            if (colo != null) {
-                Text(
-                    text = colo,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.SansSerif,
-                    color = Accent,
-                    style = TabularNumbers,
-                )
-            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = endpoint,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+                color = TextPrimary,
+                style = TabularNumbers,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = endpoint,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.SansSerif,
-            color = TextPrimary,
-            style = TabularNumbers,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (colo != null) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = colo,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+                color = Accent,
+                style = TabularNumbers,
+            )
+        }
     }
 }
 
