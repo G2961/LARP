@@ -129,7 +129,7 @@ object WarpRegistrar {
 
     internal fun buildConfig(privateKey: String, addressV4: String, addressV6: String): String {
         return """
-            # Name = LARP Warp
+            # Name = Основной
             [Interface]
             PrivateKey = $privateKey
             Address = $addressV4, $addressV6

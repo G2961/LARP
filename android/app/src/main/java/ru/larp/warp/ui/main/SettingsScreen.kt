@@ -34,14 +34,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -83,7 +87,6 @@ import ru.larp.warp.ui.theme.DangerDim
 import ru.larp.warp.ui.theme.DotBorder
 import ru.larp.warp.ui.theme.MonoConfig
 import ru.larp.warp.ui.theme.StatusError
-import ru.larp.warp.ui.theme.StatusOk
 import ru.larp.warp.ui.theme.TabularNumbers
 import ru.larp.warp.ui.theme.TextDim
 import ru.larp.warp.ui.theme.TextFaint
@@ -94,6 +97,7 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
     val profiles by viewModel.profiles.collectAsState()
     val activeId by viewModel.activeProfileId.collectAsState()
     val status by viewModel.importStatus.collectAsState()
+    val toggleState by viewModel.toggleState.collectAsState()
 
     var manualInputExpanded by rememberSaveable { mutableStateOf(false) }
     var configText by rememberSaveable { mutableStateOf("") }
@@ -236,6 +240,7 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                         ProfileCard(
                             profile = profile,
                             isActive = isActive,
+                            tunnelUp = toggleState == ToggleState.ON,
                             onSelect = { viewModel.setActiveProfile(profile.id) },
                             onDelete = { profileToDelete = profile },
                         )
@@ -334,10 +339,10 @@ private fun SettingsHeader(onBack: () -> Unit) {
 private fun SectionTitle(title: String) {
     Text(
         text = title,
-        fontSize = 13.sp,
+        fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold,
         fontFamily = FontFamily.SansSerif,
-        color = TextDim,
+        color = TextPrimary,
     )
 }
 
@@ -359,20 +364,12 @@ private fun ActionCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(BadgeBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = Accent,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Accent,
+            modifier = Modifier.size(22.dp),
+        )
         Column {
             Text(
                 text = title,
@@ -479,71 +476,59 @@ private fun ManualConfigInput(
 private fun ProfileCard(
     profile: Profile,
     isActive: Boolean,
+    tunnelUp: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val protocol = detectProtocol(profile.text)
     val endpoint = extractEndpoint(profile.text)
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(if (isActive) CardActiveBg else Card)
             .border(
-                width = if (isActive) 1.5.dp else 1.dp,
+                width = 1.dp,
                 color = if (isActive) Accent else CardBorder,
                 shape = RoundedCornerShape(16.dp),
             )
             .clickable(onClick = onSelect)
             .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Радио-индикатор выбора
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .border(2.dp, if (isActive) Accent else DotBorder, CircleShape)
-                .padding(4.dp),
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(Accent),
-                )
-            }
-        }
+            // Иконка файла-конфигурации
+            Icon(
+                imageVector = Icons.Default.Description,
+                contentDescription = null,
+                tint = Accent,
+                modifier = Modifier.size(22.dp),
+            )
 
-        // Данные профиля
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = profile.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                // Бейдж протокола (AWG / WG)
-                ProtocolBadge(protocol = protocol)
-            }
+            // Название, протокол и эндпоинт
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = profile.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ProtocolBadge(protocol = protocol)
+                }
 
-            Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
                 Text(
                     text = endpoint,
                     fontSize = 12.sp,
@@ -552,33 +537,62 @@ private fun ProfileCard(
                     color = TextDim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
-                if (isActive) {
-                    Text(
-                        text = "• АКТИВЕН",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Accent,
+            }
+
+            // Меню карточки
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Меню",
+                        tint = TextDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = Color(0xFF1A1A1A),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(text = "Удалить", fontSize = 14.sp, color = DangerDim) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
                     )
                 }
             }
         }
 
-        // Кнопка удаления
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Default.DeleteOutline,
-                contentDescription = "Удалить",
-                tint = Color(0xFF6E6E6E),
-                modifier = Modifier.size(18.dp),
-            )
+        // Статус активного туннеля
+        if (isActive && tunnelUp) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Link,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "Подключён",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Accent,
+                )
+                Spacer(Modifier.weight(1f))
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = TextFaint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -630,36 +644,30 @@ private fun EmptyProfilesCard(onPickFile: () -> Unit) {
 
 @Composable
 private fun ImportStatusBanner(status: ImportStatus?) {
-    if (status == null) return
-
-    val isOk = status is ImportStatus.Ok
-    val text = when (status) {
-        is ImportStatus.Ok -> status.message
-        is ImportStatus.Error -> status.message
-    }
+    val error = status as? ImportStatus.Error ?: return
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isOk) Color(0xFF132516) else Color(0xFF281313))
-            .border(1.dp, if (isOk) Color(0xFF2A5330) else Color(0xFF5E2626), RoundedCornerShape(12.dp))
+            .background(Color(0xFF281313))
+            .border(1.dp, Color(0xFF5E2626), RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
-            imageVector = if (isOk) Icons.Default.Check else Icons.Default.Close,
+            imageVector = Icons.Default.Close,
             contentDescription = null,
-            tint = if (isOk) StatusOk else StatusError,
+            tint = StatusError,
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = text,
+            text = error.message,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = if (isOk) StatusOk else StatusError,
+            color = StatusError,
             modifier = Modifier.weight(1f),
         )
     }
@@ -674,8 +682,11 @@ private fun EndpointSection(viewModel: LarpViewModel) {
     SectionTitle(title = "Точка выхода (колокация)")
     Spacer(Modifier.height(6.dp))
     Text(
-        text = "WARP — anycast: конкретный PoP (DME, ARN, …) зависит от маршрута до выбранного IP:порт. " +
-            "Скан поднимает туннель к каждому кандидату, замеряет handshake и узнаёт реальную коло.",
+        text = "WARP использует anycast, поэтому фактическая точка выхода зависит от маршрута " +
+            "до выбранного IP:порта. DME-узел может жёстко фильтровать трафик в сторону Telegram " +
+            "MTProto, поэтому при проблемах с Telegram выбирайте альтернативную точку колокации, " +
+            "если она доступна. Например, ARN-узел не имеет такой фильтрации, и Telegram-трафик " +
+            "через него проходит нормально.",
         fontSize = 12.sp,
         color = TextDim,
         lineHeight = 16.sp,
@@ -738,22 +749,31 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                     )
                 }
 
-                // Статус последнего скана
+                // Результат последнего скана
                 when {
-                    probe != null && probe.reachable -> Text(
-                        text = buildString {
-                            append("✓ ")
-                            append(probe.latencyMs)
-                            append(" мс")
-                            probe.colo?.let { append(" · ").append(it) }
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = StatusOk,
-                        style = TabularNumbers,
-                    )
+                    probe != null && probe.reachable -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = TextFaint,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = buildString {
+                                append(probe.latencyMs)
+                                append(" мс")
+                                probe.colo?.let { append(" · ").append(it) }
+                            },
+                            fontSize = 11.sp,
+                            color = TextDim,
+                            style = TabularNumbers,
+                        )
+                    }
                     probe != null -> Text(
-                        text = "✗ ${probe.error ?: "нет ответа"}",
+                        text = probe.error ?: "нет ответа",
                         fontSize = 11.sp,
                         color = StatusError,
                     )

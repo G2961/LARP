@@ -284,7 +284,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         val autoProfile = profiles.value.firstOrNull { it.source == WarpRegistrar.AUTO_SOURCE }
         if (autoProfile == null) {
             _importStatus.value = ImportStatus.Error(
-                "Нет профиля «LARP Warp» — включи сеть и перезапусти приложение, чтобы он сгенерировался.",
+                "Нет профиля «Основной» — включи сеть и перезапусти приложение, чтобы он сгенерировался.",
             )
             return
         }
@@ -354,7 +354,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             val updated = profiles.value + profile
             profileStore.setProfiles(updated)
             profileStore.setActiveId(profile.id)
-            _importStatus.value = ImportStatus.Ok("Импортировано: ${profile.name}")
             _errorMessage.value = null
         }
         return true
@@ -405,6 +404,9 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         REGEX_INTERFACE.containsMatchIn(text) && REGEX_PEER.containsMatchIn(text)
 
     private fun sanitizeProfileName(profile: Profile): Profile {
+        if (profile.name == "LARP Warp" && profile.source == WarpRegistrar.AUTO_SOURCE) {
+            return profile.copy(name = "Основной")
+        }
         if (profile.name.contains("/32") || profile.name.contains("::")) {
             val betterName = extractProfileName(profile.text, profile.source)
             return profile.copy(name = betterName)
