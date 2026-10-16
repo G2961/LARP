@@ -87,6 +87,7 @@ dependencies {
     // AmneziaWG VPN-движок: Go-ядро (.so под все ABI) + Java-обвязка (GoBackend/Config/Tunnel).
     // Собран отдельно из amnezia-vpn/amneziawg-android (см. ../awg-upstream).
     implementation(files("libs/tunnel-release.aar"))
+    implementation(files("libs/larp-masque.aar"))
     // Транзитивные зависимости tunnel-модуля:
     implementation("androidx.annotation:annotation:1.7.1")
     implementation("androidx.collection:collection:1.4.0")

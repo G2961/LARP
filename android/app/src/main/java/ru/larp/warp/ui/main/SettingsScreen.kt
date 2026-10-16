@@ -105,6 +105,8 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
     val activeId by viewModel.activeProfileId.collectAsState()
     val status by viewModel.importStatus.collectAsState()
     val toggleState by viewModel.toggleState.collectAsState()
+    val masqueProtocol by viewModel.masqueProtocol.collectAsState()
+    val masqueConfig by viewModel.masqueConfig.collectAsState()
 
     var manualInputExpanded by rememberSaveable { mutableStateOf(false) }
     var configText by rememberSaveable { mutableStateOf("") }
@@ -260,6 +262,16 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+
+            Spacer(Modifier.height(32.dp))
+
+            // Выбор протокола основного туннеля
+            ProtocolSection(
+                masqueProtocol = masqueProtocol,
+                masqueRegistered = !masqueConfig.isNullOrEmpty(),
+                onSetProtocol = viewModel::setMasqueProtocol,
+                onRegister = { viewModel.registerMasque(android.os.Build.MODEL ?: "Android") },
+            )
 
             Spacer(Modifier.height(32.dp))
 
@@ -778,32 +790,153 @@ private fun ImportStatusBanner(status: ImportStatus?) {
 }
 
 @Composable
+private fun ProtocolSection(
+    masqueProtocol: Boolean,
+    masqueRegistered: Boolean,
+    onSetProtocol: (Boolean) -> Unit,
+    onRegister: () -> Unit,
+) {
+    SectionTitle(title = "Протокол туннеля")
+    Spacer(Modifier.height(10.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Card)
+            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        ProtocolRow(
+            title = "AmneziaWG",
+            note = "WireGuard с обфускацией, конфиги .conf",
+            selected = !masqueProtocol,
+            onClick = { onSetProtocol(false) },
+        )
+        ProtocolRow(
+            title = "MASQUE",
+            note = if (masqueRegistered) {
+                "CONNECT-IP поверх HTTP/3, маскируется под HTTPS"
+            } else {
+                "требуется регистрация устройства"
+            },
+            selected = masqueProtocol,
+            enabled = masqueRegistered,
+            onClick = { onSetProtocol(true) },
+        )
+        if (!masqueRegistered) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onRegister)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = null,
+                    tint = Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Зарегистрировать MASQUE-устройство",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProtocolRow(
+    title: String,
+    note: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(2.dp, if (selected) Accent else DotBorder, CircleShape)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(Modifier.fillMaxSize().clip(CircleShape).background(Accent))
+            }
+        }
+        Column {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontFamily = FontFamily.SansSerif,
+                color = if (selected) TextPrimary else TextDim,
+            )
+            Text(
+                text = note,
+                fontSize = 11.sp,
+                color = TextFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun EndpointSection(viewModel: LarpViewModel) {
     val selected by viewModel.warpEndpoint.collectAsState()
     val scan by viewModel.scanState.collectAsState()
     val toggleState by viewModel.toggleState.collectAsState()
     val profiles by viewModel.profiles.collectAsState()
     val activeId by viewModel.activeProfileId.collectAsState()
+    val masqueProtocol by viewModel.masqueProtocol.collectAsState()
 
-    // Эндпоинт действует только на автосгенерированный WARP-профиль:
-    // у кастомного конфига свой сервер, выбирать колокацию не из чего.
+    // Эндпоинт действует только на автосгенерированный WARP-профиль в AWG-режиме:
+    // у кастомного конфига свой сервер, а MASQUE выбирает коло сам через anycast.
     val activeProfile = profiles.firstOrNull { it.id == activeId }
-    val endpointSelectable = activeProfile?.source == WarpRegistrar.AUTO_SOURCE
+    val endpointSelectable = !masqueProtocol && activeProfile?.source == WarpRegistrar.AUTO_SOURCE
 
     SectionTitle(title = "Точка выхода (колокация)")
     Spacer(Modifier.height(6.dp))
-    Text(
-        text = "WARP использует anycast, поэтому фактическая точка выхода зависит от маршрута " +
-            "до выбранного IP:порта. DME-узел может жёстко фильтровать трафик в сторону Telegram " +
-            "MTProto, поэтому при проблемах с Telegram выбирайте альтернативную точку колокации, " +
-            "если она доступна. Например, ARN-узел не имеет такой фильтрации, и Telegram-трафик " +
-            "через него проходит нормально.",
-        fontSize = 12.sp,
-        color = TextDim,
-        lineHeight = 16.sp,
-    )
+    if (!masqueProtocol) {
+        Text(
+            text = "WARP использует anycast, поэтому фактическая точка выхода зависит от маршрута " +
+                "до выбранного IP:порта. DME-узел может жёстко фильтровать трафик в сторону Telegram " +
+                "MTProto, поэтому при проблемах с Telegram выбирайте альтернативную точку колокации, " +
+                "если она доступна. Например, ARN-узел не имеет такой фильтрации, и Telegram-трафик " +
+                "через него проходит нормально.",
+            fontSize = 12.sp,
+            color = TextDim,
+            lineHeight = 16.sp,
+        )
+    } else {
+        Text(
+            text = "В режиме MASQUE точка выхода выбирается Cloudflare автоматически, " +
+                "как у официального клиента 1.1.1.1: список эндпоинтов не применяется.",
+            fontSize = 12.sp,
+            color = TextDim,
+            lineHeight = 16.sp,
+        )
+    }
     AnimatedVisibility(
-        visible = !endpointSelectable,
+        visible = !endpointSelectable && !masqueProtocol,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
     ) {
@@ -947,21 +1080,26 @@ private fun EndpointSection(viewModel: LarpViewModel) {
     } else {
         val tunnelBusy = toggleState == ToggleState.ON ||
             toggleState == ToggleState.CONNECTING || toggleState == ToggleState.CHECKING
+        val scanDisabled = tunnelBusy || masqueProtocol
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (tunnelBusy) Card else Accent)
-                .clickable(enabled = !tunnelBusy, onClick = viewModel::startEndpointScan)
+                .background(if (scanDisabled) Card else Accent)
+                .clickable(enabled = !scanDisabled, onClick = viewModel::startEndpointScan)
                 .padding(vertical = 12.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (tunnelBusy) "Скан недоступен при включённом туннеле" else "Сканировать эндпоинты",
+                text = when {
+                    masqueProtocol -> "Скан работает только с AmneziaWG"
+                    tunnelBusy -> "Скан недоступен при включённом туннеле"
+                    else -> "Сканировать эндпоинты"
+                },
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (tunnelBusy) TextDim else Color.White,
+                color = if (scanDisabled) TextDim else Color.White,
             )
         }
     }

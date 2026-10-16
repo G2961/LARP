@@ -32,6 +32,16 @@
         <!-- GoBackend$VpnService приходит из AAR (tunnel-release.aar) и вмержится сюда
              автоматически с intent-filter android.net.VpnService. Сервис-наследник
              VpnService не требует foregroundServiceType (освобождён системой). -->
+
+        <!-- MASQUE (CONNECT-IP): свой VpnService — отдаёт fd туннеля в Go-библиотеку -->
+        <service
+            android:name=".vpn.MasqueVpnService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

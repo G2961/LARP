@@ -2,6 +2,7 @@ package ru.larp.warp.data
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -25,6 +26,8 @@ class ProfileStore(private val context: Context) {
     private val keyProfilesLegacy = stringPreferencesKey("profiles")
     private val keyActive = stringPreferencesKey("active_id")
     private val keyWarpEndpoint = stringPreferencesKey("warp_endpoint")
+    private val keyMasqueConfig = stringPreferencesKey("masque_config_json")
+    private val keyMasqueProtocol = booleanPreferencesKey("masque_protocol")
 
     val profilesFlow: Flow<List<Profile>> = context.dataStore.data.map { prefs ->
         val jsonStr = prefs[keyProfilesJson]
@@ -55,10 +58,30 @@ class ProfileStore(private val context: Context) {
         prefs[keyWarpEndpoint]
     }
 
+    /** JSON конфига MASQUE-устройства (из Masque.register), null — не зарегистрировано. */
+    val masqueConfigFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[keyMasqueConfig]
+    }
+
+    /** true — основной туннель поднимается через MASQUE вместо AmneziaWG. */
+    val masqueProtocolFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[keyMasqueProtocol] ?: false
+    }
+
     suspend fun setWarpEndpoint(endpoint: String?) {
         context.dataStore.edit {
             if (endpoint == null) it.remove(keyWarpEndpoint) else it[keyWarpEndpoint] = endpoint
         }
+    }
+
+    suspend fun setMasqueConfig(json: String?) {
+        context.dataStore.edit {
+            if (json == null) it.remove(keyMasqueConfig) else it[keyMasqueConfig] = json
+        }
+    }
+
+    suspend fun setMasqueProtocol(enabled: Boolean) {
+        context.dataStore.edit { it[keyMasqueProtocol] = enabled }
     }
 
     suspend fun setProfiles(profiles: List<Profile>) {
