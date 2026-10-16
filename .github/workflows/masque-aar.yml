@@ -45,8 +45,9 @@ jobs:
           # Теги v4+ невидимы для Go-прокси (module path без /v4),
           # поэтому берём актуальный main как pseudo-version
           go get github.com/Diniboy1123/usque@main
-          # x/mobile нужен в графе зависимостей для gomobile bind
-          go get golang.org/x/mobile@latest
+          # x/mobile нужен в графе зависимостей для gomobile bind;
+          # tool-директива не даёт go mod tidy её вычистить
+          go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod tidy
 
       - name: Vet
