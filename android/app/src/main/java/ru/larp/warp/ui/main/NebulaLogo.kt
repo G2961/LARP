@@ -23,7 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,7 +59,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
                 val gray = Bitmap.createBitmap(TEX_W, TEX_H, Bitmap.Config.ARGB_8888)
                 val c = Canvas(gray)
                 val dim = Paint().apply {
-                    colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setToSaturation(0f) })
+                    colorFilter = ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setToSaturation(0f) })
                 }
                 c.drawBitmap(color, 0f, 0f, dim)
                 color to gray
