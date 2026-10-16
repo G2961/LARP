@@ -275,6 +275,10 @@ class LarpTunnelManager(private val context: Context) {
             var lastRx = 0L
             var windowStart = System.currentTimeMillis()
             var txAtWindowStart = 0L
+            // Сколько раз подряд проба «спасала» подозрительный туннель.
+            // Полумёртвый туннель (маленькие пакеты до CF ходят, обычный
+            // интернет нет) так не лечится — на третий раз принудительный ретрай.
+            var suspicion = 0
 
             while (isActive) {
                 delay(500)
@@ -285,6 +289,7 @@ class LarpTunnelManager(private val context: Context) {
                 if (rx > lastRx) {
                     // Входящий трафик идёт — туннель жив, открываем новое окно
                     lastRx = rx
+                    suspicion = 0
                     windowStart = now
                     txAtWindowStart = tx
                     continue
@@ -299,8 +304,9 @@ class LarpTunnelManager(private val context: Context) {
                     // Статистика бэкенда бывает врёт (замирает при живом туннеле),
                     // поэтому перед смертным приговором — активная проба:
                     // HTTP-запрос через туннель. Прошёл — туннель жив, окно в ноль.
-                    if (tunnelAliveProbe()) {
-                        Log.i(tag, "Watchdog suspicion disproved by trace probe, tunnel is alive")
+                    if (tunnelAliveProbe() && suspicion < 2) {
+                        suspicion++
+                        Log.i(tag, "Watchdog suspicion #$suspicion disproved by trace probe")
                         lastRx = rx
                         windowStart = System.currentTimeMillis()
                         txAtWindowStart = tx
@@ -310,6 +316,7 @@ class LarpTunnelManager(private val context: Context) {
                         tag,
                         "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txInWindow=${tx - txAtWindowStart})",
                     )
+                    suspicion = 0
 
                     if (retryAttempted) {
                         Log.w(tag, "Retry already used — stopping tunnel")

@@ -126,7 +126,7 @@ private fun StatusBlock(state: ToggleState) {
         ToggleState.ON -> "Подключено"
     }
     val sub: AnnotatedString = when (current) {
-        ToggleState.OFF -> AnnotatedString("Туннель отключён.")
+        ToggleState.OFF -> AnnotatedString("Ты выглядишь подозрительно.")
         ToggleState.CHECKING -> AnnotatedString("Проверка конфигурации…")
         ToggleState.CONNECTING -> AnnotatedString("Ожидание handshake с сервером…")
         ToggleState.ON -> buildAnnotatedString {

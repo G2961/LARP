@@ -40,15 +40,6 @@ fun TopBar(onOpenSettings: () -> Unit) {
                 lineHeight = 30.sp,
                 color = TextPrimary,
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "обход блокировок",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
-                letterSpacing = (-0.01).em,
-                color = TextPrimary,
-            )
         }
         Row(
             modifier = Modifier.padding(top = 6.dp),
