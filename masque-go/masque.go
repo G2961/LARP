@@ -21,13 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/Diniboy1123/usque/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/models"
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 const (
@@ -44,8 +44,19 @@ const (
 var (
 	mu     sync.Mutex
 	cancel context.CancelFunc
-	device tun.Device
+	device api.TunnelDevice
 )
+
+// fdTunDevice — TUN-адаптер поверх дескриптора VpnService: это обычный
+// поток, один read/write — один IP-пакет. Тот же принцип, что у
+// wireguard-go NativeTun, но без netlink (на Android его нет).
+type fdTunDevice struct {
+	file *os.File
+}
+
+func (t *fdTunDevice) ReadPacket(buf []byte) (int, error)  { return t.file.Read(buf) }
+func (t *fdTunDevice) WritePacket(pkt []byte) error        { _, err := t.file.Write(pkt); return err }
+func (t *fdTunDevice) Close() error                        { return t.file.Close() }
 
 // Register регистрирует новое устройство в WARP и зачисляет MASQUE-ключ.
 // deviceModel — человекочитаемая модель (Build.MODEL), deviceName — имя девайса
@@ -162,11 +173,12 @@ func StartTunnel(configJSON string, tunFD int, mtu int, sni string, useHTTP2 boo
 		return fmt.Errorf("выбор эндпоинта не удался: %w", err)
 	}
 
-	// TUN из дескриптора VpnService — wireguard-go умеет нативно на Android
-	dev, err := tun.CreateTUN(tunFD, mtu)
-	if err != nil {
-		return fmt.Errorf("создание TUN из fd %d не удалось: %w", tunFD, err)
+	// TUN из дескриптора VpnService: detachFd() в Kotlin, чтобы fd не закрылся GC
+	file := os.NewFile(uintptr(tunFD), "larp-tun")
+	if file == nil {
+		return fmt.Errorf("не удалось открыть fd %d", tunFD)
 	}
+	dev := &fdTunDevice{file: file}
 
 	ctx, doCancel := context.WithCancel(context.Background())
 	cancel = doCancel
