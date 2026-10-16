@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -209,20 +210,23 @@ private fun buildNebulaBitmaps(seed: Long, width: Int, height: Int): Pair<Bitmap
             val eddyNoise = e * 0.55f + fw * 0.35f + g2 * 0.10f
 
             val warped = bodyNoise + (eddyNoise - 0.5f) * 0.22f
-            var v = 0.04f + smoothstep(0.22f, 0.76f, warped) * 0.80f
+            var v = 0.06f + smoothstep(0.22f, 0.76f, warped) * 0.86f
 
             val warm = smoothstep(0.47f, 0.72f, eddyNoise + (a - 0.5f) * 0.28f)
             val warm2 = smoothstep(0.54f, 0.78f, c * 0.62f + fw * 0.38f + (b - 0.5f) * 0.22f)
-            v += warm * 0.095f + warm2 * 0.045f
+            v += warm * 0.11f + warm2 * 0.055f
 
             val shadow = 1f - smoothstep(0.30f, 0.52f, warped)
-            v -= shadow * 0.075f
+            v -= shadow * 0.06f
 
             v += (d - 0.5f) * 0.018f + (g2 - 0.5f) * 0.012f
             v = v.coerceIn(0f, 1f)
 
-            if (v > 0.75f) v = 0.75f + (v - 0.75f) * 0.62f
-            if (v > 0.90f) v = 0.90f + (v - 0.90f) * 0.42f
+            // Гамма-лифт: буквы должны гореть, а не тлеть
+            v = v.pow(0.78f)
+
+            if (v > 0.78f) v = 0.78f + (v - 0.78f) * 0.70f
+            if (v > 0.92f) v = 0.92f + (v - 0.92f) * 0.50f
 
             pixels[py * width + px] = colorFor(v)
         }
