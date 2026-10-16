@@ -5,6 +5,9 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,7 +42,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
@@ -63,8 +65,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -392,12 +396,18 @@ private fun ActionCard(
 
 @Composable
 private fun ManualInputToggle(expanded: Boolean, onToggle: () -> Unit) {
+    // Плавный поворот стрелки: вниз (свёрнуто) -> вверх (развёрнуто)
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "manualArrow",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onToggle)
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -408,10 +418,12 @@ private fun ManualInputToggle(expanded: Boolean, onToggle: () -> Unit) {
             color = Accent,
         )
         Icon(
-            imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            imageVector = Icons.Default.KeyboardArrowDown,
             contentDescription = null,
             tint = Accent,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = rotation },
         )
     }
 }
@@ -484,16 +496,29 @@ private fun ProfileCard(
     onDelete: () -> Unit,
 ) {
     val endpoint = extractEndpoint(profile.text)
+    val isBuiltIn = profile.source == WarpRegistrar.AUTO_SOURCE
     var menuExpanded by remember { mutableStateOf(false) }
+
+    // Плавная анимация при переключении активного туннеля
+    val cardBg by animateColorAsState(
+        targetValue = if (isActive) CardActiveBg else Card,
+        animationSpec = tween(durationMillis = 220),
+        label = "profileCardBg",
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (isActive) Accent else CardBorder,
+        animationSpec = tween(durationMillis = 220),
+        label = "profileCardBorder",
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isActive) CardActiveBg else Card)
+            .background(cardBg)
             .border(
                 width = 1.dp,
-                color = if (isActive) Accent else CardBorder,
+                color = cardBorder,
                 shape = RoundedCornerShape(16.dp),
             )
             .clickable(onClick = onSelect)
@@ -546,28 +571,30 @@ private fun ProfileCard(
                 )
             }
 
-            // Меню карточки
-            Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Меню",
-                        tint = TextDim,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = Color(0xFF1A1A1A),
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(text = "Удалить", fontSize = 14.sp, color = DangerDim) },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        },
-                    )
+            // Меню карточки: основной туннель удалять нельзя
+            if (!isBuiltIn) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Меню",
+                            tint = TextDim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = Color(0xFF1A1A1A),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(text = "Удалить", fontSize = 14.sp, color = DangerDim) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -667,6 +694,13 @@ private fun EndpointSection(viewModel: LarpViewModel) {
     val selected by viewModel.warpEndpoint.collectAsState()
     val scan by viewModel.scanState.collectAsState()
     val toggleState by viewModel.toggleState.collectAsState()
+    val profiles by viewModel.profiles.collectAsState()
+    val activeId by viewModel.activeProfileId.collectAsState()
+
+    // Эндпоинт действует только на автосгенерированный WARP-профиль:
+    // у кастомного конфига свой сервер, выбирать колокацию не из чего.
+    val activeProfile = profiles.firstOrNull { it.id == activeId }
+    val endpointSelectable = activeProfile?.source == WarpRegistrar.AUTO_SOURCE
 
     SectionTitle(title = "Точка выхода (колокация)")
     Spacer(Modifier.height(6.dp))
@@ -680,6 +714,15 @@ private fun EndpointSection(viewModel: LarpViewModel) {
         color = TextDim,
         lineHeight = 16.sp,
     )
+    if (!endpointSelectable) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим сервером.",
+            fontSize = 12.sp,
+            color = TextFaint,
+            lineHeight = 16.sp,
+        )
+    }
     Spacer(Modifier.height(10.dp))
 
     Column(
@@ -699,8 +742,9 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { viewModel.selectWarpEndpoint(candidate.endpoint) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                    .clickable(enabled = endpointSelectable) { viewModel.selectWarpEndpoint(candidate.endpoint) }
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                    .alpha(if (endpointSelectable) 1f else 0.45f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {

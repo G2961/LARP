@@ -192,9 +192,10 @@ private fun StatsCards(visible: Boolean, stats: LarpStats) {
             label = "Съедено маскировки",
             value = "↓ ${fmtTraffic(stats.downKb)} · ↑ ${fmtTraffic(stats.upKb)}",
         )
-        StatCard(
+        ExitPointCard(
             label = "Точка выхода",
-            value = stats.colo?.let { "${stats.endpoint} · $it" } ?: stats.endpoint,
+            endpoint = stats.endpoint,
+            colo = stats.colo,
         )
     }
 }
@@ -223,6 +224,54 @@ private fun RoleCard(role: String) {
             fontFamily = FontFamily.SansSerif,
             color = TextPrimary,
             lineHeight = 20.sp,
+        )
+    }
+}
+
+@Composable
+private fun ExitPointCard(label: String, endpoint: String, colo: String?) {
+    // Эндпоинт длинный (домен:порт), поэтому значение переносим под подпись:
+    // в одну строку колокация всегда попадала под эллипсис.
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Card)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.SansSerif,
+                color = TextDim,
+            )
+            if (colo != null) {
+                Text(
+                    text = colo,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                    color = Accent,
+                    style = TabularNumbers,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = endpoint,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.SansSerif,
+            color = TextPrimary,
+            style = TabularNumbers,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

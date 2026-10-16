@@ -86,8 +86,13 @@ class LarpTunnelManager(private val context: Context) {
 
     /**
      * Запуск туннеля с переданным текстом конфигурации WG/AWG.
+     *
+     * @param expectedExitHost хост/IP из Endpoint конфига. Для кастомных конфигов
+     * (не WARP) коло от cdn-cgi/trace засчитывается только если exit-IP совпадает
+     * с сервером: при частичном AllowedIPs запрос может утечь мимо туннеля,
+     * и trace покажет коло провайдера, а не реальную точку обработки трафика.
      */
-    suspend fun start(configText: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun start(configText: String, expectedExitHost: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             _status.value = TunnelStatus.Preparing
 
@@ -131,11 +136,27 @@ class LarpTunnelManager(private val context: Context) {
             // трафик самого приложения, поэтому запрос уходит в туннель и попадает
             // на тот PoP, где приземлился handshake.
             scope.launch {
-                val colo = fetchColo()
-                if (colo != null) {
-                    Log.i(tag, "Exit colo detected: $colo")
+                val trace = fetchTrace()
+                if (trace == null) {
+                    Log.w(tag, "Colo trace unavailable")
+                    return@launch
+                }
+                val (colo, exitIp) = trace
+                val trusted = if (expectedExitHost == null) {
+                    true // WARP: AllowedIPs = 0.0.0.0/0, утечка невозможна
+                } else {
+                    val matches = exitMatchesServer(expectedExitHost, exitIp)
+                    if (!matches) {
+                        Log.w(tag, "Colo untrusted: trace exit $exitIp != server $expectedExitHost, traffic leaks past tunnel")
+                    }
+                    matches
+                }
+                if (trusted) {
+                    Log.i(tag, "Exit colo detected: $colo (exit=$exitIp)")
                     lastColo = colo
                     _stats.value = _stats.value.copy(colo = colo)
+                } else {
+                    _stats.value = _stats.value.copy(colo = null)
                 }
             }
 
@@ -208,8 +229,10 @@ class LarpTunnelManager(private val context: Context) {
     /**
      * cdn-cgi/trace — только пока туннель поднят (иначе ответ придёт с прямого
      * маршрута и покажет коло провайдера). 1.1.1.1 отвечает по IP без DNS.
+     * Возвращает пару (colo, exitIp), где exitIp — IP, под которым запрос
+     * вышел наружу (строка ip= в ответе trace).
      */
-    private suspend fun fetchColo(): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchTrace(): Pair<String, String>? = withContext(Dispatchers.IO) {
         for (url in listOf("https://1.1.1.1/cdn-cgi/trace", "https://www.cloudflare.com/cdn-cgi/trace")) {
             try {
                 val conn = URL(url).openConnection() as HttpURLConnection
@@ -219,18 +242,34 @@ class LarpTunnelManager(private val context: Context) {
                     conn.readTimeout = 8_000
                     if (conn.responseCode in 200..299) {
                         val text = conn.inputStream.bufferedReader().use { it.readText() }
-                        Regex("^colo=(\\w+)$", RegexOption.MULTILINE)
-                            .find(text)?.groupValues?.get(1)
-                            ?.let { return@withContext it }
+                        val colo = Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
+                        val ip = Regex("^ip=(.+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)?.trim()
+                        if (colo != null && ip != null) return@withContext colo to ip
+                        if (colo != null) return@withContext colo to ""
                     }
                 } finally {
                     conn.disconnect()
                 }
             } catch (t: Throwable) {
-                Log.d(tag, "Colo fetch failed for $url: ${t.message}")
+                Log.d(tag, "Colo trace failed for $url: ${t.message}")
             }
         }
         null
+    }
+
+    /** Коло (без проверки exit-IP) — используется сканером на WARP-конфиге. */
+    private suspend fun fetchColo(): String? = fetchTrace()?.first
+
+    /**
+     * Сверяет exit-IP из trace с сервером из Endpoint конфига.
+     * Совпадение означает, что трафик действительно выходит через VPN-сервер,
+     * и коло можно считать реальной точкой обработки.
+     */
+    private fun exitMatchesServer(expectedHost: String, exitIp: String): Boolean {
+        if (exitIp.isEmpty()) return false
+        return runCatching {
+            java.net.InetAddress.getAllByName(expectedHost).any { it.hostAddress == exitIp }
+        }.getOrDefault(false)
     }
 
     fun getEngineVersion(): String {

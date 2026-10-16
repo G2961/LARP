@@ -270,6 +270,9 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectWarpEndpoint(endpoint: String?) {
+        // Эндпоинт применяется только к WARP-профилю; кастомные конфиги не трогаем.
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+        if (active != null && active.source != WarpRegistrar.AUTO_SOURCE) return
         viewModelScope.launch {
             profileStore.setWarpEndpoint(endpoint)
         }
@@ -361,6 +364,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeProfile(id: String) {
         viewModelScope.launch {
+            // Автосгенерированный WARP-профиль удалить нельзя: он пересоздастся
+            // при следующем запуске и нужен для сканера эндпоинтов.
+            val target = profiles.value.firstOrNull { it.id == id } ?: return@launch
+            if (target.source == WarpRegistrar.AUTO_SOURCE) return@launch
             val updated = profiles.value.filterNot { it.id == id }
             profileStore.setProfiles(updated)
             if (activeProfileId.value == id) {
@@ -390,9 +397,18 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Выбранный в настройках эндпоинт действует только на автосгенерированный
             // WARP-профиль: чужие конфиги трогать нельзя.
-            val override = if (profile.source == WarpRegistrar.AUTO_SOURCE) warpEndpoint.value else null
+            val isAuto = profile.source == WarpRegistrar.AUTO_SOURCE
+            val override = if (isAuto) warpEndpoint.value else null
             val text = override?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
-            val result = tunnelManager.start(text)
+            // Для кастомных конфигов сверяем exit-IP trace с сервером из Endpoint,
+            // чтобы не показывать колокацию, если трафик утекает мимо туннеля.
+            val expectedExitHost = if (isAuto) {
+                null
+            } else {
+                Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
+                    .find(text)?.groupValues?.get(1)?.trim()
+            }
+            val result = tunnelManager.start(text, expectedExitHost)
             if (result.isFailure) {
                 _errorMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Не удалось поднять VPN-туннель"
