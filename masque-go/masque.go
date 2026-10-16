@@ -62,7 +62,7 @@ func Register(deviceModel string, deviceName string) (string, error) {
 		return "", fmt.Errorf("регистрация в WARP не удалась: %w", err)
 	}
 
-	privDER, pubDER, privKey, err := generateEcKeyPair()
+	_, pubDER, privKey, err := generateEcKeyPair()
 	if err != nil {
 		return "", fmt.Errorf("генерация ключа не удалась: %w", err)
 	}
