@@ -21,8 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawIntoCanvas
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -99,7 +98,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
             val src = IntSize(image.width, image.height)
             drawImage(
                 image = image,
-                srcOffset = Offset.Zero,
+                srcOffset = IntOffset.Zero,
                 srcSize = src,
                 dstOffset = IntOffset(stripOffset, 0),
                 dstSize = IntSize(w, h),
@@ -109,7 +108,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
             )
             drawImage(
                 image = image,
-                srcOffset = Offset.Zero,
+                srcOffset = IntOffset.Zero,
                 srcSize = src,
                 dstOffset = IntOffset(stripOffset + w, 0),
                 dstSize = IntSize(w, h),
