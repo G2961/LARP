@@ -28,6 +28,9 @@ class ProfileStore(private val context: Context) {
     private val keyWarpEndpoint = stringPreferencesKey("warp_endpoint")
     private val keyMasqueConfig = stringPreferencesKey("masque_config_json")
     private val keyMasqueProtocol = booleanPreferencesKey("masque_protocol")
+    private val keyMasqueSni = stringPreferencesKey("masque_sni")
+    private val keyMasqueEndpoint = stringPreferencesKey("masque_endpoint")
+    private val keyMasqueHttp2 = booleanPreferencesKey("masque_http2")
 
     val profilesFlow: Flow<List<Profile>> = context.dataStore.data.map { prefs ->
         val jsonStr = prefs[keyProfilesJson]
@@ -68,6 +71,21 @@ class ProfileStore(private val context: Context) {
         prefs[keyMasqueProtocol] ?: false
     }
 
+    /** Подменный SNI для MASQUE (пусто — дефолтный домен Cloudflare). */
+    val masqueSniFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[keyMasqueSni]
+    }
+
+    /** Подменный endpoint IP для MASQUE (пусто — из конфига регистрации). */
+    val masqueEndpointFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[keyMasqueEndpoint]
+    }
+
+    /** TCP fallback (HTTP/2) вместо QUIC — для сетей, где режут UDP. */
+    val masqueHttp2Flow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[keyMasqueHttp2] ?: false
+    }
+
     suspend fun setWarpEndpoint(endpoint: String?) {
         context.dataStore.edit {
             if (endpoint == null) it.remove(keyWarpEndpoint) else it[keyWarpEndpoint] = endpoint
@@ -82,6 +100,22 @@ class ProfileStore(private val context: Context) {
 
     suspend fun setMasqueProtocol(enabled: Boolean) {
         context.dataStore.edit { it[keyMasqueProtocol] = enabled }
+    }
+
+    suspend fun setMasqueSni(sni: String) {
+        context.dataStore.edit {
+            if (sni.isBlank()) it.remove(keyMasqueSni) else it[keyMasqueSni] = sni.trim()
+        }
+    }
+
+    suspend fun setMasqueEndpoint(endpoint: String) {
+        context.dataStore.edit {
+            if (endpoint.isBlank()) it.remove(keyMasqueEndpoint) else it[keyMasqueEndpoint] = endpoint.trim()
+        }
+    }
+
+    suspend fun setMasqueHttp2(enabled: Boolean) {
+        context.dataStore.edit { it[keyMasqueHttp2] = enabled }
     }
 
     suspend fun setProfiles(profiles: List<Profile>) {

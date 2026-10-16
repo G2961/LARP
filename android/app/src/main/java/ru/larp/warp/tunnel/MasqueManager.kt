@@ -49,7 +49,11 @@ class MasqueManager(private val context: Context) {
      * Запуск MASQUE-туннеля. configJson — конфиг из Masque.register.
      * Успех подтверждается пробой trace через туннель (до 3 попыток).
      */
-    suspend fun start(configJson: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun start(
+        configJson: String,
+        sni: String = "",
+        useHttp2: Boolean = false,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         _status.value = TunnelStatus.Preparing
         _colo.value = null
         MasqueRuntime.activeManager = this@MasqueManager
@@ -73,7 +77,7 @@ class MasqueManager(private val context: Context) {
 
         _status.value = TunnelStatus.Connecting(ENDPOINT_LABEL, 1)
         val startError = runCatching {
-            ru.larp.warp.masque.masque.Masque.startTunnel(configJson, fd.toLong(), MTU.toLong(), "", false)
+            ru.larp.warp.masque.masque.Masque.startTunnel(configJson, fd.toLong(), MTU.toLong(), sni, useHttp2)
         }.exceptionOrNull()
         if (startError != null) {
             Log.w(TAG, "Go startTunnel failed", startError)

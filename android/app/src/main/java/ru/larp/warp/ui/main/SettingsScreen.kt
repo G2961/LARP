@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
@@ -107,6 +108,9 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
     val toggleState by viewModel.toggleState.collectAsState()
     val masqueProtocol by viewModel.masqueProtocol.collectAsState()
     val masqueConfig by viewModel.masqueConfig.collectAsState()
+    val masqueHttp2 by viewModel.masqueHttp2.collectAsState()
+    val masqueSni by viewModel.masqueSni.collectAsState()
+    val masqueEndpoint by viewModel.masqueEndpoint.collectAsState()
 
     var manualInputExpanded by rememberSaveable { mutableStateOf(false) }
     var configText by rememberSaveable { mutableStateOf("") }
@@ -269,8 +273,14 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
             ProtocolSection(
                 masqueProtocol = masqueProtocol,
                 masqueRegistered = !masqueConfig.isNullOrEmpty(),
+                masqueHttp2 = masqueHttp2,
+                masqueSni = masqueSni,
+                masqueEndpoint = masqueEndpoint,
                 onSetProtocol = viewModel::setMasqueProtocol,
                 onRegister = { viewModel.registerMasque(android.os.Build.MODEL ?: "Android") },
+                onSetHttp2 = viewModel::setMasqueHttp2,
+                onSetSni = viewModel::setMasqueSni,
+                onSetEndpoint = viewModel::setMasqueEndpoint,
             )
 
             Spacer(Modifier.height(32.dp))
@@ -793,9 +803,18 @@ private fun ImportStatusBanner(status: ImportStatus?) {
 private fun ProtocolSection(
     masqueProtocol: Boolean,
     masqueRegistered: Boolean,
+    masqueHttp2: Boolean,
+    masqueSni: String?,
+    masqueEndpoint: String?,
     onSetProtocol: (Boolean) -> Unit,
     onRegister: () -> Unit,
+    onSetHttp2: (Boolean) -> Unit,
+    onSetSni: (String) -> Unit,
+    onSetEndpoint: (String) -> Unit,
 ) {
+    var editingSni by remember { mutableStateOf(false) }
+    var editingEndpoint by remember { mutableStateOf(false) }
+
     SectionTitle(title = "Протокол туннеля")
     Spacer(Modifier.height(10.dp))
     Column(
@@ -847,7 +866,154 @@ private fun ProtocolSection(
                 )
             }
         }
+
+        // Обход DPI: доступны при выбранном MASQUE
+        if (masqueProtocol && masqueRegistered) {
+            ProtocolToggleRow(
+                title = "TCP fallback (HTTP/2)",
+                note = "если провайдер режет UDP/QUIC",
+                enabled = masqueHttp2,
+                onClick = { onSetHttp2(!masqueHttp2) },
+            )
+            ProtocolToggleRow(
+                title = "Endpoint IP",
+                note = masqueEndpoint?.takeIf { it.isNotBlank() } ?: "по умолчанию из регистрации",
+                enabled = false,
+                onClick = { editingEndpoint = true },
+            )
+            ProtocolToggleRow(
+                title = "SNI",
+                note = masqueSni?.takeIf { it.isNotBlank() } ?: "consumer-masque.cloudflareclient.com",
+                enabled = false,
+                onClick = { editingSni = true },
+            )
+        }
     }
+
+    if (editingEndpoint) {
+        TextFieldDialog(
+            title = "Endpoint IP",
+            hint = "например 162.159.198.2",
+            initialValue = masqueEndpoint.orEmpty(),
+            onDismiss = { editingEndpoint = false },
+            onConfirm = {
+                onSetEndpoint(it)
+                editingEndpoint = false
+            },
+        )
+    }
+    if (editingSni) {
+        TextFieldDialog(
+            title = "SNI",
+            hint = "любой домен, например www.wikipedia.org",
+            initialValue = masqueSni.orEmpty(),
+            onDismiss = { editingSni = false },
+            onConfirm = {
+                onSetSni(it)
+                editingSni = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProtocolToggleRow(
+    title: String,
+    note: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.SansSerif,
+                color = TextPrimary,
+            )
+            Text(
+                text = note,
+                fontSize = 11.sp,
+                color = TextFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = if (enabled) Icons.Default.Check else Icons.Default.Close,
+            contentDescription = null,
+            tint = if (enabled) Accent else TextFaint,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun TextFieldDialog(
+    title: String,
+    hint: String,
+    initialValue: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1A1A1A),
+        title = {
+            Text(
+                text = title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = hint,
+                    fontSize = 13.sp,
+                    color = TextDim,
+                    lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontSize = 14.sp,
+                        color = TextPrimary,
+                    ),
+                    cursorBrush = SolidColor(Accent),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0C0C0C))
+                        .border(1.dp, Color(0xFF1E1E1E), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text.trim()) }) {
+                Text(text = "Сохранить", color = Accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Отмена", color = TextDim)
+            }
+        },
+    )
 }
 
 @Composable

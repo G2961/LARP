@@ -88,6 +88,14 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val masqueProtocol: StateFlow<Boolean> = profileStore.masqueProtocolFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** Подменный SNI / endpoint / TCP-fallback для MASQUE (обход DPI). */
+    val masqueSni: StateFlow<String?> = profileStore.masqueSniFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val masqueEndpoint: StateFlow<String?> = profileStore.masqueEndpointFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val masqueHttp2: StateFlow<Boolean> = profileStore.masqueHttp2Flow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _scanState = MutableStateFlow(ScanState())
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
@@ -397,6 +405,18 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setMasqueSni(value: String) {
+        viewModelScope.launch { profileStore.setMasqueSni(value) }
+    }
+
+    fun setMasqueEndpoint(value: String) {
+        viewModelScope.launch { profileStore.setMasqueEndpoint(value) }
+    }
+
+    fun setMasqueHttp2(enabled: Boolean) {
+        viewModelScope.launch { profileStore.setMasqueHttp2(enabled) }
+    }
+
     /** Разовая регистрация MASQUE-устройства в WARP (идёт в Cloudflare API). */
     fun registerMasque(deviceModel: String) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -415,7 +435,22 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startMasque(configJson: String) {
         viewModelScope.launch {
-            masqueManager.start(configJson).onFailure { t ->
+            val sni = masqueSni.value.orEmpty()
+            val useHttp2 = masqueHttp2.value
+
+            // Подменяем endpoint в конфиге, если пользователь задал свой:
+            // для H3 это endpoint_v4, для H2 — endpoint_h2_v4
+            var json = configJson
+            val endpointOverride = masqueEndpoint.value?.trim().orEmpty()
+            if (endpointOverride.isNotEmpty()) {
+                runCatching {
+                    val obj = org.json.JSONObject(json)
+                    if (useHttp2) obj.put("endpoint_h2_v4", endpointOverride) else obj.put("endpoint_v4", endpointOverride)
+                    json = obj.toString()
+                }
+            }
+
+            masqueManager.start(json, sni, useHttp2).onFailure { t ->
                 _errorMessage.value = t.localizedMessage ?: "Не удалось поднять MASQUE-туннель"
             }
         }
