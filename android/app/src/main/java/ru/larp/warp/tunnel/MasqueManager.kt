@@ -73,7 +73,7 @@ class MasqueManager(private val context: Context) {
 
         _status.value = TunnelStatus.Connecting(ENDPOINT_LABEL, 1)
         val startError = runCatching {
-            ru.larp.warp.masque.masque.Masque.startTunnel(configJson, fd, MTU, "", false)
+            ru.larp.warp.masque.masque.Masque.startTunnel(configJson, fd.toLong(), MTU.toLong(), "", false)
         }.exceptionOrNull()
         if (startError != null) {
             Log.w(TAG, "Go startTunnel failed", startError)
