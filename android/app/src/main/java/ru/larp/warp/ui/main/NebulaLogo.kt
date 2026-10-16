@@ -1,9 +1,6 @@
 package ru.larp.warp.ui.main
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -53,17 +50,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
     var textures by remember { mutableStateOf<Pair<Bitmap, Bitmap>?>(null) }
     LaunchedEffect(Unit) {
         textures = withContext(Dispatchers.Default) {
-            runCatching {
-                val color = buildNebulaBitmap(seed = 20261016L, width = TEX_W, height = TEX_H)
-                // Монохромная копия для выключенного состояния
-                val gray = Bitmap.createBitmap(TEX_W, TEX_H, Bitmap.Config.ARGB_8888)
-                val c = Canvas(gray)
-                val dim = Paint().apply {
-                    colorFilter = ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setToSaturation(0f) })
-                }
-                c.drawBitmap(color, 0f, 0f, dim)
-                color to gray
-            }.getOrNull()
+            runCatching { buildNebulaBitmaps(seed = 20261016L, width = TEX_W, height = TEX_H) }.getOrNull()
         }
     }
     val phase by rememberInfiniteTransition(label = "nebula").animateFloat(
@@ -175,7 +162,7 @@ private fun colorFor(v: Float): Int {
     return android.graphics.Color.rgb(r.roundToInt(), g.roundToInt(), b.roundToInt())
 }
 
-private fun buildNebulaBitmap(seed: Long, width: Int, height: Int): Bitmap {
+private fun buildNebulaBitmaps(seed: Long, width: Int, height: Int): Pair<Bitmap, Bitmap> {
     val rnd = kotlin.random.Random(seed)
     val fields = mapOf(
         "macro" to makeGrid(15, 6, rnd),
@@ -240,5 +227,17 @@ private fun buildNebulaBitmap(seed: Long, width: Int, height: Int): Bitmap {
         }
     }
     bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-    return bitmap
+
+    // Монохромная копия для выключенного состояния (luma по пикселям)
+    val gray = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val grayPixels = IntArray(pixels.size) { idx ->
+        val p = pixels[idx]
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        val lum = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
+        (p and 0xFF000000.toInt()) or (lum shl 16) or (lum shl 8) or lum
+    }
+    gray.setPixels(grayPixels, 0, width, 0, 0, width, height)
+    return bitmap to gray
 }
