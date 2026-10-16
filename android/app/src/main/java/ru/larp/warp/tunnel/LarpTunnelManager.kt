@@ -429,6 +429,11 @@ class LarpTunnelManager(private val context: Context) {
     /** Коло (без проверки exit-IP) — используется сканером на WARP-конфиге. */
     private suspend fun fetchColo(): String? = fetchTrace()?.first
 
+    /** Активная проба живости туннеля: HTTP-запрос через туннель. */
+    private suspend fun tunnelAliveProbe(): Boolean = withContext(Dispatchers.IO) {
+        fetchTrace() != null
+    }
+
     /**
      * Обновление коло для поднятого туннеля. Для кастомных конфигов
      * (lastExitHost != null) значение засчитывается только при совпадении
