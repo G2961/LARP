@@ -57,6 +57,7 @@ import ru.larp.warp.ui.theme.TextPrimary
 fun MainScreen(viewModel: LarpViewModel, onOpenSettings: () -> Unit) {
     val state by viewModel.toggleState.collectAsState()
     val stats by viewModel.stats.collectAsState()
+    val connectAttempt by viewModel.connectAttempt.collectAsState()
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -90,6 +91,7 @@ fun MainScreen(viewModel: LarpViewModel, onOpenSettings: () -> Unit) {
                 BigToggle(
                     active = state != ToggleState.OFF,
                     onClick = viewModel::onToggle,
+                    connectAttempt = connectAttempt,
                 )
             }
 

@@ -93,6 +93,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _currentRole = MutableStateFlow("—")
 
+    /** Текущая попытка подключения (для тумблера и надписи «Подключение»). */
+    private val _connectAttempt = MutableStateFlow(1)
+    val connectAttempt: StateFlow<Int> = _connectAttempt.asStateFlow()
+
     /** Какой профиль сейчас поднят в VPN (для живого переключения). */
     private var runningProfileId: String? = null
 
@@ -133,22 +137,30 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             tunnelManager.status.collect { status ->
                 when (status) {
-                    is TunnelStatus.Preparing, is TunnelStatus.Connecting -> {
+                    is TunnelStatus.Preparing -> {
                         _currentRole.value = Roles.random()
+                        _connectAttempt.value = 1
+                    }
+                    is TunnelStatus.Connecting -> {
+                        _currentRole.value = Roles.random()
+                        _connectAttempt.value = status.attempt
                     }
                     is TunnelStatus.Up -> {
+                        _connectAttempt.value = 1
                         if (_currentRole.value == "—") {
                             _currentRole.value = Roles.random()
                         }
                     }
                     is TunnelStatus.Failed -> {
                         _currentRole.value = "—"
+                        _connectAttempt.value = 1
                         runningProfileId = null
                         // Причины вроде срабатывания вотчдога показываем пользователю
                         _errorMessage.value = status.error
                     }
                     is TunnelStatus.Down -> {
                         _currentRole.value = "—"
+                        _connectAttempt.value = 1
                         runningProfileId = null
                     }
                 }

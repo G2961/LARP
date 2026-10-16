@@ -26,7 +26,7 @@ import java.net.URL
 sealed interface TunnelStatus {
     data object Down : TunnelStatus
     data object Preparing : TunnelStatus
-    data object Connecting : TunnelStatus
+    data class Connecting(val endpoint: String = "", val attempt: Int = 1) : TunnelStatus
     data class Up(val endpoint: String) : TunnelStatus
     data class Failed(val error: String) : TunnelStatus
 }
@@ -104,6 +104,10 @@ class LarpTunnelManager(private val context: Context) {
          */
         private const val MIN_TX_FOR_DEAD = 512L
         private const val HANDSHAKE_TIMEOUT_MS = 12_000L
+
+        /** Попыток подключения по тумблеру и таймаут handshake на каждую. */
+        private const val CONNECT_ATTEMPTS = 3
+        private const val CONNECT_ATTEMPT_TIMEOUT_MS = 3_000L
     }
 
     /**
@@ -140,20 +144,27 @@ class LarpTunnelManager(private val context: Context) {
                 "${ep.host}:${ep.port}"
             } ?: "Точка выхода не указана"
 
-            _status.value = TunnelStatus.Connecting
+            _status.value = TunnelStatus.Connecting(primaryEndpoint, 1)
 
-            // Поднятие туннеля через GoBackend
-            backend.setState(tunnel, Tunnel.State.UP, config)
+            // До 3 попыток: если handshake не прошёл за 3 секунды, гасим
+            // туннель и поднимаем заново. Успех на любой попытке — работаем.
+            var connected = false
+            for (attempt in 1..CONNECT_ATTEMPTS) {
+                _status.value = TunnelStatus.Connecting(primaryEndpoint, attempt)
+                Log.i(tag, "Connect attempt $attempt/$CONNECT_ATTEMPTS to $primaryEndpoint")
+                backend.setState(tunnel, Tunnel.State.UP, config)
 
-            // Ждём реального подтверждения связи от сервера:
-            // ответный handshake пакет (rx >= 92 байта) либо подтверждение ядром (lastHandshake > 0).
-            val handshakeConfirmed = waitForHandshake(timeoutMs = HANDSHAKE_TIMEOUT_MS)
-            if (!handshakeConfirmed) {
-                Log.w(tag, "Handshake timeout: server $primaryEndpoint did not respond")
+                if (waitForHandshake(CONNECT_ATTEMPT_TIMEOUT_MS)) {
+                    connected = true
+                    break
+                }
+                Log.w(tag, "Attempt $attempt/$CONNECT_ATTEMPTS: no handshake in ${CONNECT_ATTEMPT_TIMEOUT_MS}ms")
                 try {
                     backend.setState(tunnel, Tunnel.State.DOWN, null)
                 } catch (ignored: Exception) {}
-                val msg = "Сервер $primaryEndpoint не ответил на handshake (0 байт получено). Проверьте доступность узла или блокировку протокола."
+            }
+            if (!connected) {
+                val msg = "Сервер $primaryEndpoint не ответил за $CONNECT_ATTEMPTS попытки. Проверьте доступность узла или блокировку протокола."
                 _status.value = TunnelStatus.Failed(msg)
                 return@withContext Result.failure(IllegalStateException(msg))
             }
@@ -299,6 +310,7 @@ class LarpTunnelManager(private val context: Context) {
                 } catch (ignored: Throwable) {}
 
                 val config = Config.parse(BufferedReader(StringReader(configText)))
+                _status.value = TunnelStatus.Connecting(lastEndpointLabel, 1)
                 backend.setState(tunnel, Tunnel.State.UP, config)
                 if (!waitForHandshake(HANDSHAKE_TIMEOUT_MS)) {
                     Log.w(tag, "Retry handshake failed")
