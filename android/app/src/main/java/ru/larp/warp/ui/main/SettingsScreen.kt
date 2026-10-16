@@ -9,6 +9,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import ru.larp.warp.R
 import ru.larp.warp.data.Profile
 import ru.larp.warp.data.WarpEndpoints
 import ru.larp.warp.data.WarpRegistrar
@@ -480,7 +483,6 @@ private fun ProfileCard(
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val protocol = detectProtocol(profile.text)
     val endpoint = extractEndpoint(profile.text)
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -524,7 +526,11 @@ private fun ProfileCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    ProtocolBadge(protocol = protocol)
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_larp_logo),
+                        contentDescription = "AWG",
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
 
                 Spacer(Modifier.height(3.dp))
@@ -594,23 +600,6 @@ private fun ProfileCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ProtocolBadge(protocol: String) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (protocol == "AWG") BadgeBg else Color(0xFF202020))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = protocol,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (protocol == "AWG") Accent else Color(0xFFA0A0A0),
-        )
     }
 }
 
@@ -838,11 +827,6 @@ private fun EndpointSection(viewModel: LarpViewModel) {
             )
         }
     }
-}
-
-private fun detectProtocol(config: String): String {
-    val isAwg = Regex("\\[Interface\\][^\\[]*(Jc|H1|S1|Jmin|Jmax)\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(config)
-    return if (isAwg) "AWG" else "WG"
 }
 
 private fun extractEndpoint(config: String): String {
