@@ -19,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.larp.warp.ui.theme.Accent
 import ru.larp.warp.ui.theme.LarpEasing
@@ -60,14 +59,14 @@ fun BigToggle(
         label = "track",
     )
 
-    // Виляние: влево и обратно на каждой попытке после первой
-    val wiggle = remember { Animatable(0.dp) }
+    // Виляние: влево и обратно на каждой попытке после первой (в dp, как Float)
+    val wiggle = remember { Animatable(0f) }
     LaunchedEffect(active, connectAttempt) {
         if (active && connectAttempt > 1) {
-            wiggle.animateTo(-KnobWiggle, tween(durationMillis = 320, easing = LarpEasing))
-            wiggle.animateTo(0.dp, tween(durationMillis = 320, easing = LarpEasing))
+            wiggle.animateTo(-KnobWiggle.value, tween(durationMillis = 320, easing = LarpEasing))
+            wiggle.animateTo(0f, tween(durationMillis = 320, easing = LarpEasing))
         } else {
-            wiggle.snapTo(0.dp)
+            wiggle.snapTo(0f)
         }
     }
 
@@ -85,7 +84,7 @@ fun BigToggle(
     ) {
         Box(
             Modifier
-                .offset(x = KnobMargin + knobOffset + wiggle.value, y = KnobMargin)
+                .offset(x = KnobMargin + knobOffset + wiggle.value.dp, y = KnobMargin)
                 .size(KnobSize)
                 .clip(CircleShape)
                 .background(TextPrimary),

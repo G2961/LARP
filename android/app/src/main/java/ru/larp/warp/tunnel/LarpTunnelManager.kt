@@ -300,7 +300,6 @@ class LarpTunnelManager(private val context: Context) {
     private suspend fun retryConnection(): Boolean {
         val configText = lastConfigText ?: return false
         retryAttempted = true
-        _status.value = TunnelStatus.Connecting
         lastColo = null
 
         return withContext(Dispatchers.IO) {
