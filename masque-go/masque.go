@@ -189,7 +189,7 @@ func StartTunnel(configJSON string, tunFD int, mtu int, sni string, useHTTP2 boo
 		KeepalivePeriod:   keepalivePeriod,
 		InitialPacketSize: 0, // 0 — auto с PMTU discovery
 		Endpoint:          endpoint,
-		Device:            api.NewNetstackAdapter(dev),
+		Device:            dev,
 		MTU:               mtu,
 		ReconnectDelay:    reconnectDelay,
 		AlwaysReconnect:   true,
