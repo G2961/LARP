@@ -204,10 +204,14 @@ class LarpTunnelManager(private val context: Context) {
      * Два критерия мёртвого туннеля:
      *  1) rx так и не превысил размер handshake-пакета — соединение
      *     «установилось», но данные не идут (типично после сворачивания
-     *     приложения или смены сети);
-     *  2) rx не растёт при активной отдаче трафика — путь умер посреди работы.
+     *     приложения или смены сети). Одноразовый: как только rx перевалил
+     *     порог, критерий не срабатывает до конца сессии;
+     *  2) за скользящее окно DEAD_WINDOW_MS не пришло ни байта, при этом
+     *     исходящий трафик в том же окне заметен — путь умер посреди работы.
+     * Keepalive-пакеты в окно не помещаются (~32 Б каждые 25 с) и ложных
+     * срабатываний у простаивающего живого туннеля не дают.
      * В обоих случаях выполняется один ретрай тем же конфигом; если и он
-     * не помог (rx снова не пошёл дальше handshake) — туннель отключается.
+     * не помог — туннель отключается с сообщением пользователю.
      */
     private fun startWatchdog() {
         stopWatchdog()
@@ -216,8 +220,8 @@ class LarpTunnelManager(private val context: Context) {
             delay(1_000)
 
             var lastRx = 0L
-            var txAtSilenceStart = 0L
-            var silenceSince = System.currentTimeMillis()
+            var windowStart = System.currentTimeMillis()
+            var txAtWindowStart = 0L
 
             while (isActive) {
                 delay(500)
@@ -226,51 +230,49 @@ class LarpTunnelManager(private val context: Context) {
                 val now = System.currentTimeMillis()
 
                 if (rx > lastRx) {
-                    // Входящий трафик идёт
-                    if (rx > HANDSHAKE_RX_FLOOR) {
-                        // Реальные данные ходят — туннель жив, сбрасываем окно тишины
-                        silenceSince = now
-                        txAtSilenceStart = tx
-                    }
+                    // Входящий трафик идёт — туннель жив, открываем новое окно
                     lastRx = rx
+                    windowStart = now
+                    txAtWindowStart = tx
                     continue
                 }
 
-                // rx стоит. Мёртвым считаем:
-                // - застряли на handshake (rx <= HANDSHAKE_RX_FLOOR) — без всяких
-                //   требований к tx: так выглядит туннель, «пропавший» в фоне;
-                // - либо шлём заметные данные, а назад ничего не возвращается.
+                // rx стоит: ждём конца окна
+                if (now - windowStart < DEAD_WINDOW_MS) continue
+
                 val stuckAtHandshake = rx <= HANDSHAKE_RX_FLOOR
-                val txImbalance = (tx - txAtSilenceStart) >= MIN_TX_FOR_DEAD
-                val silentMs = now - silenceSince
-                if (!stuckAtHandshake && !txImbalance) continue
-                if (silentMs < DEAD_WINDOW_MS) continue
-
-                Log.w(
-                    tag,
-                    "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txDelta=${tx - txAtSilenceStart}, silent ${silentMs}ms)",
-                )
-
-                if (retryAttempted) {
-                    Log.w(tag, "Retry already used — stopping tunnel")
-                    hardStop(
-                        "Туннель снова не отвечает после переподключения. VPN отключён.",
+                val txImbalance = (tx - txAtWindowStart) >= MIN_TX_FOR_DEAD
+                if (stuckAtHandshake || txImbalance) {
+                    Log.w(
+                        tag,
+                        "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txInWindow=${tx - txAtWindowStart})",
                     )
-                    return@launch
+
+                    if (retryAttempted) {
+                        Log.w(tag, "Retry already used — stopping tunnel")
+                        hardStop(
+                            "Туннель снова не отвечает после переподключения. VPN отключён.",
+                        )
+                        return@launch
+                    }
+                    val recovered = retryConnection()
+                    if (!recovered) {
+                        Log.w(tag, "Retry failed — stopping tunnel")
+                        hardStop(
+                            "Туннель не отвечает: входящего трафика нет даже после переподключения. VPN отключён.",
+                        )
+                        return@launch
+                    }
+                    // Соединение восстановлено — начинаем мониторинг заново
+                    delay(1_000)
+                    lastRx = _stats.value.rxBytes
+                    windowStart = System.currentTimeMillis()
+                    txAtWindowStart = _stats.value.txBytes
+                } else {
+                    // Живой простой: окно без данных, открываем новое
+                    windowStart = now
+                    txAtWindowStart = tx
                 }
-                val recovered = retryConnection()
-                if (!recovered) {
-                    Log.w(tag, "Retry failed — stopping tunnel")
-                    hardStop(
-                        "Туннель не отвечает: входящего трафика нет даже после переподключения. VPN отключён.",
-                    )
-                    return@launch
-                }
-                // Соединение восстановлено — начинаем мониторинг заново
-                delay(1_000)
-                lastRx = _stats.value.rxBytes
-                silenceSince = System.currentTimeMillis()
-                txAtSilenceStart = _stats.value.txBytes
             }
         }
     }
