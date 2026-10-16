@@ -44,7 +44,7 @@ const (
 var (
 	mu     sync.Mutex
 	cancel context.CancelFunc
-	device api.TunnelDevice
+	device *fdTunDevice
 )
 
 // fdTunDevice — TUN-адаптер поверх дескриптора VpnService: это обычный
