@@ -1,10 +1,6 @@
 package ru.larp.warp.ui.main
 
 import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Typeface
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -21,7 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -29,9 +26,16 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
@@ -68,6 +72,7 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
         ),
         label = "phase",
     )
+    val textMeasurer = rememberTextMeasurer()
 
     val image = nebula?.asImageBitmap()
     val dimFilter = remember {
@@ -79,8 +84,8 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .aspectRatio(3.75f)
             .graphicsLayer {
-                // Маска через DST_IN требует offscreen-слоя, иначе xfermode
-                // зацепит фон экрана
+                // Маска через DstIn требует offscreen-слоя, иначе она зацепит
+                // фон экрана
                 compositingStrategy = CompositingStrategy.Offscreen
             },
     ) {
@@ -88,8 +93,25 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
         val h = size.height.roundToInt()
         if (w == 0 || h == 0) return@Canvas
 
+        // Метрика надписи: высота букв ~0.67 от высоты холста, лёгкий трекинг
+        val textStyle = TextStyle(
+            fontSize = (h * 0.672f).toSp(),
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.SansSerif,
+            letterSpacing = 0.02f.em,
+        )
+        val measured = textMeasurer.measure(
+            text = AnnotatedString(LOGO_TEXT),
+            style = textStyle,
+            maxLines = 1,
+        )
+        val topLeft = Offset(
+            x = (w - measured.size.width) / 2f,
+            y = (h - measured.size.height) / 2f,
+        )
+
         // Тёмная подложка букв — видна до готовности текстуры
-        drawLetterMask(w, h, fillColor = Color(0xFF161616))
+        drawText(textLayoutResult = measured, color = Color(0xFF161616), topLeft = topLeft)
 
         if (image != null) {
             val stripOffset = -(phase * w).roundToInt()
@@ -117,34 +139,13 @@ fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
                 filterQuality = FilterQuality.Medium,
             )
             // Маска: остаётся только то, что под буквами
-            drawLetterMask(w, h, fillColor = Color.White, dstIn = true)
-        }
-    }
-}
-
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLetterMask(
-    width: Int,
-    height: Int,
-    fillColor: Color,
-    dstIn: Boolean = false,
-) {
-    drawIntoCanvas { canvas ->
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            textSize = height * 0.672f
-            letterSpacing = 0.019f
-            color = android.graphics.Color.argb(
-                (fillColor.alpha * 255).roundToInt(),
-                (fillColor.red * 255).roundToInt(),
-                (fillColor.green * 255).roundToInt(),
-                (fillColor.blue * 255).roundToInt(),
+            drawText(
+                textLayoutResult = measured,
+                color = Color.White,
+                topLeft = topLeft,
+                blendMode = BlendMode.DstIn,
             )
-            if (dstIn) xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         }
-        val textWidth = paint.measureText(LOGO_TEXT)
-        val x = (width - textWidth) / 2f
-        val baseline = height * 0.775f
-        canvas.nativeCanvas.drawText(LOGO_TEXT, x, baseline, paint)
     }
 }
 
