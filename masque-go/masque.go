@@ -109,7 +109,8 @@ func Enroll(configJSON string, deviceName string) (string, error) {
 		return "", fmt.Errorf("enroll ключа не удался: %w", err)
 	}
 
-	fresh := buildConfig(priv, updated, cfg.AccessToken)	out, err := json.Marshal(fresh)
+	fresh := buildConfig(priv, updated, cfg.AccessToken)
+	out, err := json.Marshal(fresh)
 	if err != nil {
 		return "", fmt.Errorf("сериализация конфига не удалась: %w", err)
 	}
