@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LARP — логотип с живым градиентом (порт LogoView из 1.1.1.1)</title>
+<style>
+  :root{
+    --bg:#000;
+    --text:#fff;
+    --dim:#8a8a8a;
+    --faint:#4a4a4a;
+    --accent:#ff6b35;
+    --card:#141414;
+    --border:#232323;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",Roboto,system-ui,sans-serif;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:28px;padding:24px;overflow:hidden;
+  }
+  .logo-wrap{width:min(92vw,900px)}
+  svg{display:block;width:100%;height:auto}
+
+  .controls{
+    display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:center;
+    background:var(--card);border:1px solid var(--border);border-radius:14px;
+    padding:12px 18px;
+  }
+  .controls label{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:10px}
+  input[type=range]{accent-color:var(--accent);width:160px}
+  button{
+    background:var(--accent);color:#fff;border:0;border-radius:10px;
+    font-weight:700;font-size:13px;padding:9px 16px;cursor:pointer;
+  }
+  button.paused{background:#2a2a2a;color:var(--dim)}
+  .value{color:var(--text);font-variant-numeric:tabular-nums;min-width:42px;display:inline-block}
+
+  .note{font-size:12px;color:var(--faint);text-align:center;line-height:1.6;max-width:560px}
+  .note b{color:var(--dim);font-weight:600}
+</style>
+</head>
+<body>
+
+<div class="logo-wrap">
+  <!--
+    Порт com.cloudflare.app.presentation.widget.logoview.LogoView (1.1.1.1 v6.38):
+    1) надпись = маска (аналог PorterDuff.SRC_ATOP: полосу видно только внутри букв);
+    2) под маской лента из клякс шириной 1200, нарисованная дважды (x=0 и x=1200);
+    3) JS двигает ленту на -fraction*1200, fraction = (t % 35000)/35000, linear, бесконечно.
+  -->
+  <svg id="logo" viewBox="0 0 1200 320" role="img" aria-label="LARP">
+    <defs>
+      <linearGradient id="gA" x1="0" y1="0" x2="1" y2="0.35">
+        <stop offset="0"   stop-color="#ff9d2e"/>
+        <stop offset="0.5" stop-color="#ff6b35"/>
+        <stop offset="1"   stop-color="#ed1c24"/>
+      </linearGradient>
+      <linearGradient id="gB" x1="0" y1="0" x2="0.8" y2="1">
+        <stop offset="0"   stop-color="#ec1557"/>
+        <stop offset="0.55" stop-color="#d20d8e"/>
+        <stop offset="1"   stop-color="#9e3199"/>
+      </linearGradient>
+      <linearGradient id="gC" x1="0" y1="0" x2="1" y2="0.6">
+        <stop offset="0"   stop-color="#f16137"/>
+        <stop offset="0.5" stop-color="#ed1c24"/>
+        <stop offset="1"   stop-color="#ec1557"/>
+      </linearGradient>
+      <linearGradient id="gD" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#ffb35c"/>
+        <stop offset="1" stop-color="#ff6b35"/>
+      </linearGradient>
+      <linearGradient id="gE" x1="0" y1="0" x2="1" y2="0.4">
+        <stop offset="0"   stop-color="#e4018b"/>
+        <stop offset="0.6" stop-color="#bc1c93"/>
+        <stop offset="1"   stop-color="#6955a3"/>
+      </linearGradient>
+      <linearGradient id="gRing" x1="0" y1="0" x2="1" y2="0.5">
+        <stop offset="0"   stop-color="#ff6b35"/>
+        <stop offset="0.5" stop-color="#ed1c24"/>
+        <stop offset="1"   stop-color="#e4018b"/>
+      </linearGradient>
+
+      <!-- органические формы, как в bg_warp_logo: клякса, капля-запятая, кольцо -->
+      <path id="blobA" d="M0,-80 C50,-76 86,-36 81,10 C77,53 41,86 -6,83 C-52,80 -86,45 -83,-6 C-80,-51 -46,-84 0,-80 Z"/>
+      <path id="blobB" d="M0,-60 C38,-60 68,-26 68,14 C68,58 34,86 -12,81 C-32,78 -22,61 -37,46 C-56,27 -61,-9 -46,-34 C-36,-51 -19,-60 0,-60 Z"/>
+      <path id="blobC" d="M0,-45 C30,-45 52,-22 50,8 C48,38 24,62 -8,58 C-38,54 -55,28 -50,-2 C-46,-28 -26,-45 0,-45 Z"/>
+      <ellipse id="ringA" rx="78" ry="60" fill="none" stroke-width="24"/>
+      <ellipse id="ringB" rx="46" ry="38" fill="none" stroke-width="14"/>
+
+      <!-- бесшовная лента: пятно не пересекает края x=0 и x=1200 -->
+      <g id="blobs">
+        <use href="#blobA" fill="url(#gA)" transform="translate(120 130) rotate(-18) scale(1.25)"/>
+        <use href="#ringA" stroke="url(#gRing)" transform="translate(300 200) rotate(14)"/>
+        <use href="#blobB" fill="url(#gB)" transform="translate(235 60) rotate(40) scale(0.9)"/>
+        <use href="#blobC" fill="url(#gD)" transform="translate(430 90) rotate(-30) scale(0.75)"/>
+        <use href="#blobA" fill="url(#gC)" transform="translate(520 230) rotate(65) scale(1.05)"/>
+        <use href="#blobB" fill="url(#gE)" transform="translate(660 70) rotate(-12) scale(1.1)"/>
+        <use href="#ringB" stroke="url(#gD)"  transform="translate(760 250) rotate(-40) scale(1.2)"/>
+        <use href="#blobA" fill="url(#gB)" transform="translate(860 140) rotate(24) scale(0.8)"/>
+        <use href="#blobC" fill="url(#gA)" transform="translate(950 60) rotate(80) scale(0.6)"/>
+        <use href="#blobB" fill="url(#gC)" transform="translate(1030 210) rotate(-55) scale(1.2)"/>
+        <use href="#blobA" fill="url(#gE)" transform="translate(1128 100) rotate(10) scale(0.7)"/>
+        <use href="#ringB" stroke="url(#gE)"  transform="translate(70 262)"/>
+        <use href="#blobC" fill="url(#gC)" transform="translate(350 262) rotate(25) scale(0.9)"/>
+        <use href="#blobA" fill="url(#gB)" transform="translate(585 300) rotate(-20) scale(0.65)"/>
+        <use href="#blobC" fill="url(#gD)" transform="translate(905 298) rotate(20) scale(0.8)"/>
+        <use href="#blobB" fill="url(#gD)" transform="translate(448 20) rotate(55) scale(0.7)"/>
+        <circle cx="180" cy="30" r="12" fill="#ed1c24"/>
+        <circle cx="545" cy="30" r="9"  fill="#ff6b35"/>
+        <circle cx="385" cy="180" r="10" fill="#ff6b35"/>
+        <circle cx="705" cy="180" r="8"  fill="#ec1557"/>
+        <circle cx="980" cy="280" r="12" fill="#ff9d2e"/>
+      </g>
+
+      <!-- маска = надпись LARP (белый текст в маске = показываем) -->
+      <mask id="textMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="320">
+        <rect width="1200" height="320" fill="black"/>
+        <text x="600" y="248" text-anchor="middle"
+              font-family="'Arial Black','Segoe UI',system-ui,sans-serif"
+              font-weight="900" font-size="215" letter-spacing="4" fill="white">LARP</text>
+      </mask>
+    </defs>
+
+    <!-- тёмная подложка букв (как #1c1c1c у ic_warp_logo): видна в паузах между кляксами -->
+    <text x="600" y="248" text-anchor="middle"
+          font-family="'Arial Black','Segoe UI',system-ui,sans-serif"
+          font-weight="900" font-size="215" letter-spacing="4" fill="#161616">LARP</text>
+
+    <!-- бегущая лента, обрезанная буквами -->
+    <g mask="url(#textMask)">
+      <g id="strip">
+        <use href="#blobs"/>
+        <use href="#blobs" x="1200"/>
+      </g>
+    </g>
+  </svg>
+</div>
+
+<div class="controls">
+  <label>Цикл
+    <input type="range" id="dur" min="5" max="60" step="1" value="35">
+    <span class="value" id="durLabel">35 с</span>
+  </label>
+  <button id="toggle">Пауза</button>
+</div>
+
+<p class="note">
+  Порт <b>LogoView</b> из официального клиента 1.1.1.1 (v6.38.10): надпись-маска + бесшовная
+  лента из клякс, <b>35 с</b> на цикл, linear, бесконечно. В оригинале —
+  <b>PorterDuff.SRC_ATOP</b> и два <code>drawBitmap</code>; здесь — SVG-маска и сдвиг ленты на одну ширину.
+</p>
+
+<script>
+(() => {
+  const strip  = document.getElementById('strip');
+  const slider = document.getElementById('dur');
+  const label  = document.getElementById('durLabel');
+  const toggle = document.getElementById('toggle');
+
+  const WIDTH = 1200;                    // ширина одного куска ленты (user units)
+  let durationMs = 35000;                // как ValueAnimator(35000, LinearInterpolator, INFINITE)
+  let paused = false;
+  let elapsed = 0;
+  let last = performance.now();
+
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    paused = true;
+    toggle.textContent = 'Продолжить';
+    toggle.classList.add('paused');
+  }
+
+  function frame(now) {
+    const dt = now - last;
+    last = now;
+    if (!paused) {
+      elapsed = (elapsed + dt) % durationMs;
+      const fraction = elapsed / durationMs;   // аналог scrollFraction из LogoView
+      strip.setAttribute('transform', `translate(${-fraction * WIDTH} 0)`);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  slider.addEventListener('input', () => {
+    // переносим текущую фазу в новый масштаб, чтобы скачка не было
+    const fraction = elapsed / durationMs;
+    durationMs = slider.value * 1000;
+    elapsed = fraction * durationMs;
+    label.textContent = slider.value + ' с';
+  });
+
+  toggle.addEventListener('click', () => {
+    paused = !paused;
+    toggle.textContent = paused ? 'Продолжить' : 'Пауза';
+    toggle.classList.toggle('paused', paused);
+  });
+})();
+</script>
+</body>
+</html>
