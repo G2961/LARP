@@ -807,6 +807,8 @@ private fun ImportStatusBanner(status: ImportStatus?) {
 private fun DiagnosticsSection() {
     // Перечитываем при каждом входе на экран
     var crash by remember { mutableStateOf(ru.larp.warp.LarpApp.lastCrashSummary()) }
+    var anr by remember { mutableStateOf(ru.larp.warp.util.Diagnostics.lastAnr()) }
+    var events by remember { mutableStateOf(ru.larp.warp.util.Diagnostics.tail()) }
 
     SectionTitle(title = "Диагностика")
     Spacer(Modifier.height(10.dp))
@@ -818,13 +820,7 @@ private fun DiagnosticsSection() {
             .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        if (crash == null) {
-            Text(
-                text = "Сбоев не зафиксировано.",
-                fontSize = 13.sp,
-                color = TextFaint,
-            )
-        } else {
+        if (crash != null) {
             Text(
                 text = "Последний сбой:",
                 fontSize = 13.sp,
@@ -840,20 +836,65 @@ private fun DiagnosticsSection() {
                 lineHeight = 15.sp,
             )
             Spacer(Modifier.height(10.dp))
+        }
+        if (anr != null) {
             Text(
-                text = "Очистить лог",
+                text = "Последнее зависание UI:",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = Accent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        ru.larp.warp.LarpApp.clearCrashLog()
-                        crash = null
-                    }
-                    .padding(vertical = 4.dp),
+                color = TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = anr.orEmpty(),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = StatusError,
+                lineHeight = 15.sp,
+                maxLines = 4,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        if (events != null) {
+            Text(
+                text = "События:",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = events.orEmpty(),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = TextDim,
+                lineHeight = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        if (crash == null && anr == null && events == null) {
+            Text(
+                text = "Сбоев не зафиксировано.",
+                fontSize = 13.sp,
+                color = TextFaint,
             )
         }
+        Text(
+            text = "Очистить логи",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = Accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    ru.larp.warp.LarpApp.clearCrashLog()
+                    ru.larp.warp.util.Diagnostics.clearAll()
+                    crash = null
+                    anr = null
+                    events = null
+                }
+                .padding(vertical = 4.dp),
+        )
     }
 }
 
@@ -891,60 +932,69 @@ private fun ProtocolSection(
         )
         ProtocolRow(
             title = "MASQUE",
-            note = if (masqueRegistered) {
-                "CONNECT-IP поверх HTTP/3, маскируется под HTTPS"
-            } else {
-                "требуется регистрация устройства"
-            },
-            selected = masqueProtocol,
-            enabled = masqueRegistered,
-            onClick = { onSetProtocol(true) },
+            note = "временно отключён: конфликт Go-рантаймов, будет возвращён",
+            selected = false,
+            enabled = false,
+            onClick = { },
         )
-        if (!masqueRegistered) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onRegister)
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = Accent,
-                    modifier = Modifier.size(18.dp),
+        if (false) {
+            ProtocolRow(
+                title = "MASQUE",
+                note = if (masqueRegistered) {
+                    "CONNECT-IP поверх HTTP/3, маскируется под HTTPS"
+                } else {
+                    "требуется регистрация устройства"
+                },
+                selected = masqueProtocol,
+                enabled = masqueRegistered,
+                onClick = { onSetProtocol(true) },
+            )
+            if (!masqueRegistered) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onRegister)
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Зарегистрировать MASQUE-устройство",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Accent,
+                    )
+                }
+            }
+
+            // Обход DPI: доступны при выбранном MASQUE
+            if (masqueProtocol && masqueRegistered) {
+                ProtocolToggleRow(
+                    title = "TCP fallback (HTTP/2)",
+                    note = "если провайдер режет UDP/QUIC",
+                    enabled = masqueHttp2,
+                    onClick = { onSetHttp2(!masqueHttp2) },
                 )
-                Text(
-                    text = "Зарегистрировать MASQUE-устройство",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Accent,
+                ProtocolToggleRow(
+                    title = "Endpoint IP",
+                    note = masqueEndpoint?.takeIf { it.isNotBlank() } ?: "по умолчанию из регистрации",
+                    enabled = false,
+                    onClick = { editingEndpoint = true },
+                )
+                ProtocolToggleRow(
+                    title = "SNI",
+                    note = masqueSni?.takeIf { it.isNotBlank() } ?: "consumer-masque.cloudflareclient.com",
+                    enabled = false,
+                    onClick = { editingSni = true },
                 )
             }
-        }
-
-        // Обход DPI: доступны при выбранном MASQUE
-        if (masqueProtocol && masqueRegistered) {
-            ProtocolToggleRow(
-                title = "TCP fallback (HTTP/2)",
-                note = "если провайдер режет UDP/QUIC",
-                enabled = masqueHttp2,
-                onClick = { onSetHttp2(!masqueHttp2) },
-            )
-            ProtocolToggleRow(
-                title = "Endpoint IP",
-                note = masqueEndpoint?.takeIf { it.isNotBlank() } ?: "по умолчанию из регистрации",
-                enabled = false,
-                onClick = { editingEndpoint = true },
-            )
-            ProtocolToggleRow(
-                title = "SNI",
-                note = masqueSni?.takeIf { it.isNotBlank() } ?: "consumer-masque.cloudflareclient.com",
-                enabled = false,
-                onClick = { editingSni = true },
-            )
         }
     }
 

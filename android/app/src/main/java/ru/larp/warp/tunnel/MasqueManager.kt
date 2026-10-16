@@ -71,6 +71,7 @@ class MasqueManager(private val context: Context) {
         if (fd <= 0) {
             val msg = "Не удалось создать VPN-интерфейс для MASQUE."
             _status.value = TunnelStatus.Failed(msg)
+            ru.larp.warp.util.Diagnostics.event("MASQUE: сбой — $msg")
             MasqueRuntime.pendingConfig = null
             return@withContext Result.failure(IllegalStateException(msg))
         }
@@ -84,6 +85,7 @@ class MasqueManager(private val context: Context) {
             stop()
             val msg = "MASQUE не запустился: ${startError.message}"
             _status.value = TunnelStatus.Failed(msg)
+            ru.larp.warp.util.Diagnostics.event("MASQUE: сбой — $msg")
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
@@ -99,11 +101,13 @@ class MasqueManager(private val context: Context) {
             stop()
             val msg = "MASQUE-туннель не отвечает: trace через туннель не прошёл за $CONNECT_PROBES попытки."
             _status.value = TunnelStatus.Failed(msg)
+            ru.larp.warp.util.Diagnostics.event("MASQUE: сбой — $msg")
             return@withContext Result.failure(IllegalStateException(msg))
         }
 
         _colo.value = colo
         _status.value = TunnelStatus.Up(ENDPOINT_LABEL)
+        ru.larp.warp.util.Diagnostics.event("MASQUE: туннель поднят, colo=$colo")
         Log.i(TAG, "MASQUE tunnel UP, colo=$colo")
         Result.success(Unit)
     }

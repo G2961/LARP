@@ -125,6 +125,11 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val vpnPermissionRequest: SharedFlow<Intent> = _vpnPermissionRequest.asSharedFlow()
 
     init {
+        // MASQUE временно выключен из-за конфликта двух Go-рантаймов в одном
+        // процессе (AWG + gomobile): сбрасываем протокол, чтобы рантайм
+        // libgojni.so никогда не загружался и AWG оставался стабильным
+        viewModelScope.launch { profileStore.setMasqueProtocol(false) }
+
         viewModelScope.launch {
             profiles.collect { list ->
                 if (list.isNotEmpty()) {

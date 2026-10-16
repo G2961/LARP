@@ -159,6 +159,7 @@ class LarpTunnelManager(private val context: Context) {
                     break
                 }
                 Log.w(tag, "Attempt $attempt/$CONNECT_ATTEMPTS: no handshake in ${CONNECT_ATTEMPT_TIMEOUT_MS}ms")
+                ru.larp.warp.util.Diagnostics.event("WG: попытка $attempt не прошла")
                 try {
                     backend.setState(tunnel, Tunnel.State.DOWN, null)
                 } catch (ignored: Exception) {}
@@ -176,6 +177,7 @@ class LarpTunnelManager(private val context: Context) {
             retryAttempted = false
 
             _status.value = TunnelStatus.Up(primaryEndpoint)
+            ru.larp.warp.util.Diagnostics.event("WG: туннель поднят ($primaryEndpoint)")
             lastColo = null
             startStatsPolling(primaryEndpoint)
             startWatchdog()
@@ -254,6 +256,16 @@ class LarpTunnelManager(private val context: Context) {
                 val stuckAtHandshake = rx <= HANDSHAKE_RX_FLOOR
                 val txImbalance = (tx - txAtWindowStart) >= MIN_TX_FOR_DEAD
                 if (stuckAtHandshake || txImbalance) {
+                    // Статистика бэкенда бывает врёт (замирает при живом туннеле),
+                    // поэтому перед смертным приговором — активная проба:
+                    // HTTP-запрос через туннель. Прошёл — туннель жив, окно в ноль.
+                    if (tunnelAliveProbe()) {
+                        Log.i(tag, "Watchdog suspicion disproved by trace probe, tunnel is alive")
+                        lastRx = rx
+                        windowStart = System.currentTimeMillis()
+                        txAtWindowStart = tx
+                        continue
+                    }
                     Log.w(
                         tag,
                         "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txInWindow=${tx - txAtWindowStart})",
@@ -261,14 +273,17 @@ class LarpTunnelManager(private val context: Context) {
 
                     if (retryAttempted) {
                         Log.w(tag, "Retry already used — stopping tunnel")
+                        ru.larp.warp.util.Diagnostics.event("WG: ретрай не помог, отключаю туннель")
                         hardStop(
                             "Туннель снова не отвечает после переподключения. VPN отключён.",
                         )
                         return@launch
                     }
+                    ru.larp.warp.util.Diagnostics.event("WG: туннель молчит, ретрай")
                     val recovered = retryConnection()
                     if (!recovered) {
                         Log.w(tag, "Retry failed — stopping tunnel")
+                        ru.larp.warp.util.Diagnostics.event("WG: ретрай не удался, отключаю туннель")
                         hardStop(
                             "Туннель не отвечает: входящего трафика нет даже после переподключения. VPN отключён.",
                         )
@@ -489,19 +504,21 @@ class LarpTunnelManager(private val context: Context) {
         pollJob = scope.launch {
             while (isActive) {
                 delay(1000)
-                try {
-                    val rawStats = backend.getStatistics(tunnel)
-                    val lastHandshake = backend.getLastHandshake(tunnel)
-                    _stats.value = RealStats(
-                        rxBytes = rawStats.totalRx(),
-                        txBytes = rawStats.totalTx(),
-                        lastHandshakeSec = lastHandshake,
-                        endpoint = endpoint,
-                        colo = lastColo,
-                    )
-                } catch (t: Throwable) {
-                    Log.w(tag, "Stats poll error", t)
+                // Статистика и хендшейк опрашиваются независимо: сбой одного
+                // не должен замораживать показания счётчиков
+                val rawStats = runCatching { backend.getStatistics(tunnel) }.getOrNull()
+                val lastHandshake = runCatching { backend.getLastHandshake(tunnel) }.getOrElse { -1L }
+                if (rawStats == null) {
+                    Log.w(tag, "Stats poll failed, keeping last values")
+                    continue
                 }
+                _stats.value = RealStats(
+                    rxBytes = rawStats.totalRx(),
+                    txBytes = rawStats.totalTx(),
+                    lastHandshakeSec = lastHandshake,
+                    endpoint = endpoint,
+                    colo = lastColo,
+                )
             }
         }
     }
