@@ -72,9 +72,31 @@ class LarpTunnelManager(private val context: Context) {
     val stats: StateFlow<RealStats> = _stats.asStateFlow()
 
     private var pollJob: Job? = null
+    private var watchdogJob: Job? = null
 
     @Volatile
     private var lastColo: String? = null
+
+    // Параметры последнего запуска — нужны вотчдогу для ретрая
+    private var lastConfigText: String? = null
+    private var lastExitHost: String? = null
+    private var lastEndpointLabel: String = "—"
+
+    private var retryAttempted = false
+
+    companion object {
+        /** Входящий трафик не растёт столько — считаем туннель мёртвым. */
+        private const val DEAD_WINDOW_MS = 2_500L
+
+        /**
+         * Минимальный исходящий трафик за окно тишины, чтобы считать его «живым».
+         * Отфильтровывает keepalive-пакеты (PersistentKeepalive): полностью
+         * неактивный туннель шлёт ~32 байта раз в 25 секунд и не должен
+         * провоцировать ложные переподключения.
+         */
+        private const val MIN_TX_FOR_DEAD = 512L
+        private const val HANDSHAKE_TIMEOUT_MS = 12_000L
+    }
 
     /**
      * Проверяет, требуется ли запрос разрешения пользователя на создание VPN.
@@ -117,7 +139,7 @@ class LarpTunnelManager(private val context: Context) {
 
             // Ждём реального подтверждения связи от сервера:
             // ответный handshake пакет (rx >= 92 байта) либо подтверждение ядром (lastHandshake > 0).
-            val handshakeConfirmed = waitForHandshake(timeoutMs = 12_000L)
+            val handshakeConfirmed = waitForHandshake(timeoutMs = HANDSHAKE_TIMEOUT_MS)
             if (!handshakeConfirmed) {
                 Log.w(tag, "Handshake timeout: server $primaryEndpoint did not respond")
                 try {
@@ -128,37 +150,19 @@ class LarpTunnelManager(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
+            // Запоминаем параметры запуска для вотчдога (ретрай тем же конфигом)
+            lastConfigText = configText
+            lastExitHost = expectedExitHost
+            lastEndpointLabel = primaryEndpoint
+            retryAttempted = false
+
             _status.value = TunnelStatus.Up(primaryEndpoint)
             lastColo = null
             startStatsPolling(primaryEndpoint)
+            startWatchdog()
 
-            // Коло узнаём постфактум через cdn-cgi/trace: GoBackend не исключает
-            // трафик самого приложения, поэтому запрос уходит в туннель и попадает
-            // на тот PoP, где приземлился handshake.
-            scope.launch {
-                val trace = fetchTrace()
-                if (trace == null) {
-                    Log.w(tag, "Colo trace unavailable")
-                    return@launch
-                }
-                val (colo, exitIp) = trace
-                val trusted = if (expectedExitHost == null) {
-                    true // WARP: AllowedIPs = 0.0.0.0/0, утечка невозможна
-                } else {
-                    val matches = exitMatchesServer(expectedExitHost, exitIp)
-                    if (!matches) {
-                        Log.w(tag, "Colo untrusted: trace exit $exitIp != server $expectedExitHost, traffic leaks past tunnel")
-                    }
-                    matches
-                }
-                if (trusted) {
-                    Log.i(tag, "Exit colo detected: $colo (exit=$exitIp)")
-                    lastColo = colo
-                    _stats.value = _stats.value.copy(colo = colo)
-                } else {
-                    _stats.value = _stats.value.copy(colo = null)
-                }
-            }
+            // Коло узнаём постфактум через cdn-cgi/trace (см. refreshColo)
+            scope.launch { refreshColo() }
 
             Log.i(tag, "VPN tunnel UP and handshake confirmed, endpoint=$primaryEndpoint")
             Result.success(Unit)
@@ -175,6 +179,7 @@ class LarpTunnelManager(private val context: Context) {
      */
     suspend fun stop() = withContext(Dispatchers.IO) {
         stopStatsPolling()
+        stopWatchdog()
         try {
             backend.setState(tunnel, Tunnel.State.DOWN, null)
         } catch (t: Throwable) {
@@ -184,6 +189,118 @@ class LarpTunnelManager(private val context: Context) {
             _status.value = TunnelStatus.Down
             _stats.value = RealStats()
         }
+    }
+
+    /**
+     * Вотчдог входящего трафика: стартует ровно с момента «Подключено».
+     * Если rx не растёт DEAD_WINDOW_MS при активной отдаче трафика —
+     * выполняется один ретрай тем же конфигом; если и он не помог —
+     * туннель отключается с сообщением пользователю.
+     */
+    private fun startWatchdog() {
+        stopWatchdog()
+        watchdogJob = scope.launch {
+            // Небольшой запас после установления соединения
+            delay(1_000)
+
+            var lastRx = 0L
+            var txAtSilenceStart = 0L
+            var silenceSince = System.currentTimeMillis()
+
+            while (isActive) {
+                delay(500)
+                val rx = _stats.value.rxBytes
+                val tx = _stats.value.txBytes
+
+                if (rx > lastRx) {
+                    // Входящий трафик идёт — туннель жив
+                    lastRx = rx
+                    silenceSince = System.currentTimeMillis()
+                    txAtSilenceStart = tx
+                    continue
+                }
+
+                // rx стоит. Смертельно тихо, только если в это время реально
+                // шлют данные (иначе это просто неактивный туннель)
+                val txDuringSilence = tx - txAtSilenceStart
+                val silentMs = System.currentTimeMillis() - silenceSince
+                if (txDuringSilence < MIN_TX_FOR_DEAD || silentMs < DEAD_WINDOW_MS) continue
+
+                Log.w(tag, "No rx for ${silentMs}ms while tx=$txDuringSilence — tunnel considered dead")
+                if (retryAttempted) {
+                    Log.w(tag, "Retry already used — stopping tunnel")
+                    hardStop(
+                        "Туннель снова не отвечает после переподключения. VPN отключён.",
+                    )
+                    return@launch
+                }
+                val recovered = retryConnection()
+                if (!recovered) {
+                    Log.w(tag, "Retry failed — stopping tunnel")
+                    hardStop(
+                        "Туннель не отвечает: входящего трафика нет даже после переподключения. VPN отключён.",
+                    )
+                    return@launch
+                }
+                // Соединение восстановлено — начинаем мониторинг заново
+                delay(1_000)
+                lastRx = _stats.value.rxBytes
+                silenceSince = System.currentTimeMillis()
+                txAtSilenceStart = _stats.value.txBytes
+            }
+        }
+    }
+
+    private fun stopWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+    }
+
+    /**
+     * Один ретрай: гасит туннель и поднимает его тем же конфигом.
+     * true — соединение восстановлено и статус снова Up.
+     */
+    private suspend fun retryConnection(): Boolean {
+        val configText = lastConfigText ?: return false
+        retryAttempted = true
+        _status.value = TunnelStatus.Connecting
+        lastColo = null
+
+        return withContext(Dispatchers.IO) {
+            try {
+                try {
+                    backend.setState(tunnel, Tunnel.State.DOWN, null)
+                } catch (ignored: Throwable) {}
+
+                val config = Config.parse(BufferedReader(StringReader(configText)))
+                backend.setState(tunnel, Tunnel.State.UP, config)
+                if (!waitForHandshake(HANDSHAKE_TIMEOUT_MS)) {
+                    Log.w(tag, "Retry handshake failed")
+                    return@withContext false
+                }
+
+                _status.value = TunnelStatus.Up(lastEndpointLabel)
+                startStatsPolling(lastEndpointLabel)
+                scope.launch { refreshColo() }
+                Log.i(tag, "Retry successful, tunnel is Up again")
+                true
+            } catch (t: Throwable) {
+                Log.e(tag, "Retry error", t)
+                false
+            }
+        }
+    }
+
+    /** Полная остановка после неудачного ретрая — с сообщением пользователю. */
+    private suspend fun hardStop(message: String) = withContext(Dispatchers.IO) {
+        stopStatsPolling()
+        stopWatchdog()
+        try {
+            backend.setState(tunnel, Tunnel.State.DOWN, null)
+        } catch (ignored: Throwable) {}
+        lastColo = null
+        _status.value = TunnelStatus.Failed(message)
+        _stats.value = RealStats()
     }
 
     /**
@@ -259,6 +376,37 @@ class LarpTunnelManager(private val context: Context) {
 
     /** Коло (без проверки exit-IP) — используется сканером на WARP-конфиге. */
     private suspend fun fetchColo(): String? = fetchTrace()?.first
+
+    /**
+     * Обновление коло для поднятого туннеля. Для кастомных конфигов
+     * (lastExitHost != null) значение засчитывается только при совпадении
+     * exit-IP с сервером из Endpoint.
+     */
+    private suspend fun refreshColo() {
+        val trace = fetchTrace()
+        if (trace == null) {
+            Log.w(tag, "Colo trace unavailable")
+            return
+        }
+        val (colo, exitIp) = trace
+        val expectedHost = lastExitHost
+        val trusted = if (expectedHost == null) {
+            true // WARP: AllowedIPs = 0.0.0.0/0, утечка невозможна
+        } else {
+            val matches = exitMatchesServer(expectedHost, exitIp)
+            if (!matches) {
+                Log.w(tag, "Colo untrusted: trace exit $exitIp != server $expectedHost, traffic leaks past tunnel")
+            }
+            matches
+        }
+        if (trusted) {
+            Log.i(tag, "Exit colo detected: $colo (exit=$exitIp)")
+            lastColo = colo
+            _stats.value = _stats.value.copy(colo = colo)
+        } else {
+            _stats.value = _stats.value.copy(colo = null)
+        }
+    }
 
     /**
      * Сверяет exit-IP из trace с сервером из Endpoint конфига.

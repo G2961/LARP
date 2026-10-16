@@ -93,6 +93,9 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _currentRole = MutableStateFlow("—")
 
+    /** Какой профиль сейчас поднят в VPN (для живого переключения). */
+    private var runningProfileId: String? = null
+
     // Запрос системного разрешения VPN к UI (Activity)
     private val _vpnPermissionRequest = MutableSharedFlow<Intent>()
     val vpnPermissionRequest: SharedFlow<Intent> = _vpnPermissionRequest.asSharedFlow()
@@ -138,8 +141,15 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                             _currentRole.value = Roles.random()
                         }
                     }
-                    is TunnelStatus.Down, is TunnelStatus.Failed -> {
+                    is TunnelStatus.Failed -> {
                         _currentRole.value = "—"
+                        runningProfileId = null
+                        // Причины вроде срабатывания вотчдога показываем пользователю
+                        _errorMessage.value = status.error
+                    }
+                    is TunnelStatus.Down -> {
+                        _currentRole.value = "—"
+                        runningProfileId = null
                     }
                 }
             }
@@ -389,6 +399,21 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             profileStore.setActiveId(id)
             _errorMessage.value = null
+
+            // Живое переключение: если туннель поднят — гасим и поднимаем
+            // сразу с новым профилем. Во время соединения не трогаем,
+            // чтобы не пересекаться с идущим запуском.
+            val status = tunnelManager.status.value
+            if (id == null || id == runningProfileId || status !is TunnelStatus.Up) return@launch
+            if (_scanState.value.running) {
+                _importStatus.value = ImportStatus.Error(
+                    "Идёт скан эндпоинтов — новый туннель включится после его завершения."
+                )
+                return@launch
+            }
+            val target = profiles.value.firstOrNull { it.id == id } ?: return@launch
+            tunnelManager.stop()
+            startActiveTunnel(target)
         }
     }
 
@@ -421,6 +446,8 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             if (result.isFailure) {
                 _errorMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Не удалось поднять VPN-туннель"
+            } else {
+                runningProfileId = profile.id
             }
         }
     }
