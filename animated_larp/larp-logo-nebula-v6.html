@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LARP — логотип с живой заливкой (порт LogoView из 1.1.1.1)</title>
+<style>
+  :root{
+    --bg:#000;
+    --text:#fff;
+    --dim:#8a8a8a;
+    --faint:#4a4a4a;
+    --accent:#ff6b35;
+    --card:#141414;
+    --border:#232323;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",Roboto,system-ui,sans-serif;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:28px;padding:24px;overflow:hidden;
+  }
+  .logo-wrap{width:min(92vw,900px)}
+  svg{display:block;width:100%;height:auto}
+
+  .controls{
+    display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:center;
+    background:var(--card);border:1px solid var(--border);border-radius:14px;
+    padding:12px 18px;
+  }
+  .controls label{font-size:13px;color:var(--dim);display:flex;align-items:center;gap:10px}
+  input[type=range]{accent-color:var(--accent);width:160px}
+  button{
+    background:var(--accent);color:#fff;border:0;border-radius:10px;
+    font-weight:700;font-size:13px;padding:9px 16px;cursor:pointer;
+  }
+  button.paused{background:#2a2a2a;color:var(--dim)}
+
+  .note{font-size:12px;color:var(--faint);text-align:center;line-height:1.6;max-width:560px}
+  .note b{color:var(--dim);font-weight:600}
+</style>
+</head>
+<body>
+
+<div class="logo-wrap">
+  <!--
+    Порт com.cloudflare.app.presentation.widget.logoview.LogoView (1.1.1.1 v6.38).
+    Заливка — связное «облачное» пятно: тёмно-красная база, поверх неё мягкие
+    радиальные градиенты (светлая гряда через центр, тёмные края, спекуляры),
+    всё это едет внутри маски-надписи. Лента 1200, цикл 35 с, linear, бесконечно.
+  -->
+  <svg id="logo" viewBox="0 0 1200 320" role="img" aria-label="LARP">
+    <defs>
+      <!-- Периодичная растровая небула генерируется в JS и встраивается как data URL. -->
+      <image id="nebulaTile" x="0" y="0" width="1200" height="320"
+             preserveAspectRatio="none" href=""/>
+      <g id="tile"><use href="#nebulaTile"/></g>
+
+      <!-- маска = надпись LARP -->
+      <mask id="textMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="320">
+        <rect width="1200" height="320" fill="black"/>
+        <text x="600" y="248" text-anchor="middle"
+              font-family="'Arial Black','Segoe UI',system-ui,sans-serif"
+              font-weight="900" font-size="215" letter-spacing="4" fill="white">LARP</text>
+      </mask>
+    </defs>
+
+    <!-- тёмная подложка букв — видна только пока JS не отрисовал ленту -->
+    <text x="600" y="248" text-anchor="middle"
+          font-family="'Arial Black','Segoe UI',system-ui,sans-serif"
+          font-weight="900" font-size="215" letter-spacing="4" fill="#161616">LARP</text>
+
+    <g mask="url(#textMask)">
+      <g id="strip">
+        <use href="#tile"/>
+        <use href="#tile" x="1200"/>
+      </g>
+    </g>
+  </svg>
+</div>
+
+<div class="controls">
+  <label>Цикл
+    <input type="range" id="dur" min="5" max="60" step="1" value="35">
+    <span class="value" id="durLabel">35 с</span>
+  </label>
+  <button id="toggle">Пауза</button>
+  <button id="reseed" title="Новая композиция облаков">Перемешать</button>
+</div>
+
+<p class="note">
+  Порт <b>LogoView</b> из официального клиента 1.1.1.1 (v6.38.10): внутри надписи-маски плывёт
+  периодичная облачная текстура с многомасштабным шумом и доменной деформацией, <b>35 с</b> на цикл.
+  В оригинале — <b>PorterDuff.SRC_ATOP</b> и два <code>drawBitmap</code>; здесь — SVG-маска, fBm value noise и сдвиг ленты на одну ширину.
+</p>
+
+<script>
+(() => {
+  const STRIP  = document.getElementById('strip');
+  const NEBULA = document.getElementById('nebulaTile');
+  const slider = document.getElementById('dur');
+  const label  = document.getElementById('durLabel');
+  const toggle = document.getElementById('toggle');
+  const reseed = document.getElementById('reseed');
+  const WIDTH = 1200, HEIGHT = 320;
+  let durationMs = 35000, paused = false, elapsed = 0, last = performance.now();
+  const phaseParam = parseFloat(new URLSearchParams(location.search).get('phase'));
+  if (!Number.isNaN(phaseParam)) elapsed = ((phaseParam % 1) + 1) % 1 * durationMs;
+
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const smooth = t => t*t*(3-2*t);
+  function makeGrid(cols, rows, rnd) {
+    const data = new Float32Array(cols*rows);
+    for(let i=0;i<data.length;i++) data[i]=rnd();
+    return {cols,rows,data};
+  }
+  function sample(g,x,y) {
+    const gx=(x/WIDTH*g.cols)%g.cols;
+    const gy=Math.max(0,Math.min(g.rows-1,y/HEIGHT*(g.rows-1)));
+    const x0=Math.floor(gx), x1=(x0+1)%g.cols;
+    const y0=Math.floor(gy), y1=Math.min(g.rows-1,y0+1);
+    const tx=smooth(gx-x0), ty=smooth(gy-y0);
+    const at=(xx,yy)=>g.data[yy*g.cols+xx];
+    const a=at(x0,y0)*(1-tx)+at(x1,y0)*tx;
+    const b=at(x0,y1)*(1-tx)+at(x1,y1)*tx;
+    return a*(1-ty)+b*ty;
+  }
+  const palette=[
+    [0.00,[0x5e,0x0a,0x08]],[0.30,[0x8e,0x1a,0x12]],
+    [0.50,[0xc6,0x28,0x20]],[0.65,[0xe8,0x40,0x2a]],
+    [0.78,[0xff,0x6b,0x35]],[0.88,[0xff,0x8c,0x42]],
+    [0.95,[0xff,0xc9,0xa0]],[1.00,[0xff,0xe9,0xd6]]
+  ];
+  function colorFor(v) {
+    v=Math.max(0,Math.min(1,v));
+    let i=1; while(i<palette.length-1 && v>palette[i][0]) i++;
+    const [p0,c0]=palette[i-1], [p1,c1]=palette[i];
+    const t=smooth((v-p0)/(p1-p0));
+    return c0.map((c,k)=>Math.round(c+(c1[k]-c)*t));
+  }
+  function buildNebula(seed) {
+    const rnd=mulberry32(seed);
+
+    // Pixel-level reconstruction target: broad, connected cloud masses with
+    // smaller internal eddies. Grid widths divide 1200 exactly, so every field
+    // repeats at the tile boundary without a horizontal seam.
+    const fields={
+      macro: makeGrid(15,6,rnd),       // 80 px cells
+      mid:   makeGrid(30,12,rnd),      // 40 px cells
+      detail:makeGrid(60,24,rnd),      // 20 px cells
+      micro: makeGrid(120,32,rnd),     // 10 px cells
+      warpX: makeGrid(15,8,rnd),
+      warpY: makeGrid(30,12,rnd),
+      warp2: makeGrid(15,6,rnd),
+      warp3: makeGrid(30,12,rnd)
+    };
+
+    const canvas=document.createElement('canvas');
+    canvas.width=WIDTH; canvas.height=HEIGHT;
+    const ctx=canvas.getContext('2d',{alpha:false});
+    const im=ctx.createImageData(WIDTH,HEIGHT);
+    const clamp=v=>Math.max(0,Math.min(1,v));
+    const ss=(a,b,t)=>{t=clamp((t-a)/(b-a));return t*t*(3-2*t);};
+
+    for(let y=0;y<HEIGHT;y++) {
+      for(let x=0;x<WIDTH;x++) {
+        // Periodic, two-stage domain warp. Both axes are displaced by distinct
+        // smooth fields, producing curled cloud boundaries instead of horizontal bands.
+        const wx=sample(fields.warpX,x,y)-0.5;
+        const wy=sample(fields.warpY,x+137,y+43)-0.5;
+        const w2=sample(fields.warp2,x+311,y+121)-0.5;
+        const w3=sample(fields.warp3,x+67,y+197)-0.5;
+        const sx=x+wx*142+wy*88+w2*34;
+        const sy=Math.max(0,Math.min(HEIGHT-1,y+wy*64+w2*43+w3*22));
+
+        const a=sample(fields.macro,sx,sy);
+        const b=sample(fields.mid,sx,sy);
+        const c=sample(fields.detail,sx,sy);
+        const d=sample(fields.micro,sx,sy);
+
+        // A smooth fBm field is warped again at a smaller scale. It modulates
+        // the bodies and breaks up otherwise too-smooth transitions.
+        const e=sample(fields.mid,sx+91,sy+57);
+        const f=sample(fields.detail,sx+173,sy+109);
+        const g=sample(fields.micro,sx+37,sy+17);
+        const bodyNoise=a*0.58+b*0.29+c*0.105+d*0.025;
+        const eddyNoise=e*0.55+f*0.35+g*0.10;
+
+        // Shape the field into connected cloud lobes: broad red/coral bodies,
+        // darker pockets, and localized warm ridges. No hand-placed ellipses.
+        const warped=bodyNoise+(eddyNoise-0.5)*0.22;
+        let v=0.04+ss(0.22,0.76,warped)*0.80;
+
+        // Internal cloud turbulence: two soft thresholds give irregular,
+        // branching warm filaments, never a single horizontal stripe.
+        const warm=ss(0.47,0.72,eddyNoise+(a-0.5)*0.28);
+        const warm2=ss(0.54,0.78,c*0.62+f*0.38+(b-0.5)*0.22);
+        v+=warm*0.095+warm2*0.045;
+
+        // Deep crimson pockets appear where the large field falls away.
+        const shadow=1-ss(0.30,0.52,warped);
+        v-=shadow*0.075;
+
+        // Restrained fine mottling makes the interiors feel cloudy, not grainy.
+        v+=(d-0.5)*0.018+(g-0.5)*0.012;
+        v=clamp(v);
+
+        // Keep the warm coral range dominant and compress only the rare pale tips.
+        if(v>0.75) v=0.75+(v-0.75)*0.62;
+        if(v>0.90) v=0.90+(v-0.90)*0.42;
+
+        const [r,gc,bc]=colorFor(v);
+        const p=(y*WIDTH+x)*4;
+        im.data[p]=r; im.data[p+1]=gc; im.data[p+2]=bc; im.data[p+3]=255;
+      }
+    }
+    ctx.putImageData(im,0,0);
+    const url=canvas.toDataURL('image/png');
+    NEBULA.setAttribute('href',url);
+    NEBULA.setAttributeNS('http://www.w3.org/1999/xlink','xlink:href',url);
+  }
+  buildNebula(20261016);
+
+  // --- анимация ------------------------------------------------------------
+
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    paused = true;
+    toggle.textContent = 'Продолжить';
+    toggle.classList.add('paused');
+  }
+
+  function frame(now) {
+    const dt = now - last;
+    last = now;
+    if (!paused) {
+      elapsed = (elapsed + dt) % durationMs;
+      const fraction = elapsed / durationMs;   // аналог scrollFraction из LogoView
+      STRIP.setAttribute('transform', `translate(${-fraction * WIDTH} 0)`);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  slider.addEventListener('input', () => {
+    // переносим текущую фазу в новый масштаб, чтобы скачка не было
+    const fraction = elapsed / durationMs;
+    durationMs = slider.value * 1000;
+    elapsed = fraction * durationMs;
+    label.textContent = slider.value + ' с';
+  });
+
+  toggle.addEventListener('click', () => {
+    paused = !paused;
+    toggle.textContent = paused ? 'Продолжить' : 'Пауза';
+    toggle.classList.toggle('paused', paused);
+  });
+
+  reseed.addEventListener('click', () => {
+    buildNebula((Math.random() * 0xffffffff) >>> 0);
+  });
+})();
+</script>
+</body>
+</html>

@@ -18,7 +18,7 @@ object WarpEndpoints {
 
     val CANDIDATES: List<Candidate> = listOf(
         Candidate("engage.cloudflareclient.com:4500", "порт по умолчанию"),
-        Candidate("engage.cloudflareclient.com:2408", "порт по умолчанию WARP"),
+        Candidate("engage.cloudflareclient.com:2408", "альтернативный порт"),
         Candidate("engage.cloudflareclient.com:500", "альтернативный порт"),
         Candidate("engage.cloudflareclient.com:1701", "альтернативный порт"),
         Candidate("162.159.192.1:2408", "anycast v4, группа d0"),

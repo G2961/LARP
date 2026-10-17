@@ -18,6 +18,7 @@ class LarpApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ru.larp.warp.ui.main.NebulaCache.warmUp()
         ru.larp.warp.util.Diagnostics.init(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->

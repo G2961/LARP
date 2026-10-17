@@ -467,8 +467,11 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             _importStatus.value = ImportStatus.Error("Скан эндпоинтов работает только с протоколом AmneziaWG.")
             return
         }
-        if (tunnelManager.status.value != TunnelStatus.Down) {
-            _importStatus.value = ImportStatus.Error("Для скана сначала отключи туннель.")
+        val status = tunnelManager.status.value
+        if (status is TunnelStatus.Up || status is TunnelStatus.Connecting || status is TunnelStatus.Preparing) {
+            // Проба рушит состояние бэкенда при поднятом туннеле. Кнопка скана
+            // при поднятом туннеле и так недоступна — это защита от гонки,
+            // молча выходим. Failed — не занят: скан разрешён.
             return
         }
         val autoProfile = profiles.value.firstOrNull { it.source == WarpRegistrar.AUTO_SOURCE }
@@ -496,7 +499,8 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun runEndpointScan(profileText: String) {
-        if (tunnelManager.status.value != TunnelStatus.Down) {
+        val status = tunnelManager.status.value
+        if (status is TunnelStatus.Up || status is TunnelStatus.Connecting || status is TunnelStatus.Preparing) {
             _importStatus.value = ImportStatus.Error("Скан отменён: туннель был поднят.")
             return
         }
@@ -612,17 +616,31 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             // Выбранный в настройках эндпоинт действует только на автосгенерированный
             // WARP-профиль: чужие конфиги трогать нельзя.
             val isAuto = profile.source == WarpRegistrar.AUTO_SOURCE
-            val override = if (isAuto) warpEndpoint.value else null
-            val text = override?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
+            if (isAuto) {
+                // WARP: сначала сохранённый эндпоинт, при неудаче — автофоллбэк
+                // до первого живого; выигрышный запоминаем как выбранную точку.
+                val override = warpEndpoint.value
+                val text = override?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
+                tunnelManager.startWithAutoFallback(
+                    text,
+                    WarpEndpoints.CANDIDATES.map { it.endpoint },
+                ).onSuccess { winner ->
+                    runningProfileId = profile.id
+                    if (winner != override) {
+                        selectWarpEndpoint(winner)
+                    }
+                }.onFailure { t ->
+                    if (t.message != "Подключение отменено") {
+                        _errorMessage.value = t.localizedMessage ?: "Не удалось поднять VPN-туннель"
+                    }
+                }
+                return@launch
+            }
             // Для кастомных конфигов сверяем exit-IP trace с сервером из Endpoint,
             // чтобы не показывать колокацию, если трафик утекает мимо туннеля.
-            val expectedExitHost = if (isAuto) {
-                null
-            } else {
-                Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
-                    .find(text)?.groupValues?.get(1)?.trim()
-            }
-            val result = tunnelManager.start(text, expectedExitHost)
+            val expectedExitHost = Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
+                .find(profile.text)?.groupValues?.get(1)?.trim()
+            val result = tunnelManager.start(profile.text, expectedExitHost)
             if (result.isFailure) {
                 _errorMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Не удалось поднять VPN-туннель"

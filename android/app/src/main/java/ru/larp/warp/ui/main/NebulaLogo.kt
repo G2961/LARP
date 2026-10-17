@@ -23,7 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.min
@@ -47,12 +49,34 @@ private const val LOGO_TEXT = "LARP"
 private const val TEX_W = 640
 private const val TEX_H = 170
 
+object NebulaCache {
+    @Volatile
+    var bitmaps: Pair<Bitmap, Bitmap>? = null
+
+    fun warmUp() {
+        if (bitmaps != null) return
+        CoroutineScope(Dispatchers.Default).launch {
+            if (bitmaps == null) {
+                bitmaps = runCatching { buildNebulaBitmaps(seed = 20261016L, width = TEX_W, height = TEX_H) }.getOrNull()
+            }
+        }
+    }
+}
+
 @Composable
 fun NebulaLogo(active: Boolean, modifier: Modifier = Modifier) {
-    var textures by remember { mutableStateOf<Pair<Bitmap, Bitmap>?>(null) }
+    var textures by remember { mutableStateOf(NebulaCache.bitmaps) }
     LaunchedEffect(Unit) {
-        textures = withContext(Dispatchers.Default) {
-            runCatching { buildNebulaBitmaps(seed = 20261016L, width = TEX_W, height = TEX_H) }.getOrNull()
+        if (textures == null) {
+            val built = withContext(Dispatchers.Default) {
+                NebulaCache.bitmaps ?: runCatching {
+                    buildNebulaBitmaps(seed = 20261016L, width = TEX_W, height = TEX_H)
+                }.getOrNull()
+            }
+            if (built != null) {
+                NebulaCache.bitmaps = built
+                textures = built
+            }
         }
     }
     val phase by rememberInfiniteTransition(label = "nebula").animateFloat(

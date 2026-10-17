@@ -37,7 +37,6 @@
     font-weight:700;font-size:13px;padding:9px 16px;cursor:pointer;
   }
   button.paused{background:#2a2a2a;color:var(--dim)}
-  .value{color:var(--text);font-variant-numeric:tabular-nums;min-width:42px;display:inline-block}
 
   .note{font-size:12px;color:var(--faint);text-align:center;line-height:1.6;max-width:560px}
   .note b{color:var(--dim);font-weight:600}
@@ -47,18 +46,57 @@
 
 <div class="logo-wrap">
   <!--
-    Порт com.cloudflare.app.presentation.widget.logoview.LogoView (1.1.1.1 v6.38)
-    с заливкой в стиле low-poly фасеток:
-    1) надпись = маска (аналог PorterDuff.SRC_ATOP: ленту видно только внутри букв);
-    2) под маской лента шириной 1200 из треугольников, нарисованная дважды (x=0 и x=1200);
-    3) JS двигает ленту на -fraction*1200, fraction = (t % 35000)/35000, linear, бесконечно.
+    Порт com.cloudflare.app.presentation.widget.logoview.LogoView (1.1.1.1 v6.38).
+    Заливка — связное «облачное» пятно: тёмно-красная база, поверх неё мягкие
+    радиальные градиенты (светлая гряда через центр, тёмные края, спекуляры),
+    всё это едет внутри маски-надписи. Лента 1200, цикл 35 с, linear, бесконечно.
   -->
   <svg id="logo" viewBox="0 0 1200 320" role="img" aria-label="LARP">
     <defs>
-      <!-- лента low-poly: генерируется скриптом ниже (детерминированный PRNG) -->
-      <g id="poly"></g>
+      <linearGradient id="baseGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0"   stop-color="#7a1010"/>
+        <stop offset="1"   stop-color="#a5231a"/>
+      </linearGradient>
+      <radialGradient id="cDark">
+        <stop offset="0"   stop-color="#7a1010" stop-opacity="0.95"/>
+        <stop offset="0.6" stop-color="#8e1a12" stop-opacity="0.7"/>
+        <stop offset="1"   stop-color="#8e1a12" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="cRed">
+        <stop offset="0"   stop-color="#d4201c" stop-opacity="0.95"/>
+        <stop offset="0.6" stop-color="#c62820" stop-opacity="0.65"/>
+        <stop offset="1"   stop-color="#c62820" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="cOrange">
+        <stop offset="0"   stop-color="#ff6b35" stop-opacity="1"/>
+        <stop offset="0.55" stop-color="#f16137" stop-opacity="0.8"/>
+        <stop offset="1"   stop-color="#f16137" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="cCoral">
+        <stop offset="0"   stop-color="#ff8c42" stop-opacity="1"/>
+        <stop offset="0.6" stop-color="#f16137" stop-opacity="0.7"/>
+        <stop offset="1"   stop-color="#f16137" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="cPeach">
+        <stop offset="0"   stop-color="#ffe3d1" stop-opacity="1"/>
+        <stop offset="0.55" stop-color="#ffb35c" stop-opacity="0.55"/>
+        <stop offset="1"   stop-color="#ffb35c" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="cWhite">
+        <stop offset="0"   stop-color="#fff6ef" stop-opacity="1"/>
+        <stop offset="0.5" stop-color="#ffd9c4" stop-opacity="0.6"/>
+        <stop offset="1"   stop-color="#ffd9c4" stop-opacity="0"/>
+      </radialGradient>
 
-      <!-- маска = надпись LARP (белый текст в маске = показываем) -->
+      <!-- облачная композиция: генерируется скриптом (детерминированно от сида) -->
+      <g id="clouds"></g>
+
+      <g id="tile">
+        <rect width="1200" height="320" fill="url(#baseGrad)"/>
+        <use href="#clouds"/>
+      </g>
+
+      <!-- маска = надпись LARP -->
       <mask id="textMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="320">
         <rect width="1200" height="320" fill="black"/>
         <text x="600" y="248" text-anchor="middle"
@@ -67,16 +105,15 @@
       </mask>
     </defs>
 
-    <!-- тёмная подложка букв (как #1c1c1c у ic_warp_logo) -->
+    <!-- тёмная подложка букв — видна только пока JS не отрисовал ленту -->
     <text x="600" y="248" text-anchor="middle"
           font-family="'Arial Black','Segoe UI',system-ui,sans-serif"
           font-weight="900" font-size="215" letter-spacing="4" fill="#161616">LARP</text>
 
-    <!-- бегущая лента, обрезанная буквами -->
     <g mask="url(#textMask)">
       <g id="strip">
-        <use href="#poly"/>
-        <use href="#poly" x="1200"/>
+        <use href="#tile"/>
+        <use href="#tile" x="1200"/>
       </g>
     </g>
   </svg>
@@ -88,34 +125,37 @@
     <span class="value" id="durLabel">35 с</span>
   </label>
   <button id="toggle">Пауза</button>
-  <button id="reseed" title="Новая случайная мозаика">Перемешать</button>
+  <button id="reseed" title="Новая композиция облаков">Перемешать</button>
 </div>
 
 <p class="note">
-  Порт <b>LogoView</b> из официального клиента 1.1.1.1 (v6.38.10): надпись-маска + бесшовная
-  low-poly лента, <b>35 с</b> на цикл, linear, бесконечно. В оригинале —
-  <b>PorterDuff.SRC_ATOP</b> и два <code>drawBitmap</code>; здесь — SVG-маска и сдвиг ленты на одну ширину.
+  Порт <b>LogoView</b> из официального клиента 1.1.1.1 (v6.38.10): внутри надписи-маски плывёт
+  связное облачное пятно — светлая гряда, тёмные края, спекуляры, <b>35 с</b> на цикл.
+  В оригинале — <b>PorterDuff.SRC_ATOP</b> и два <code>drawBitmap</code>; здесь — SVG-маска
+  и сдвиг ленты на одну ширину.
 </p>
 
 <script>
 (() => {
   const STRIP  = document.getElementById('strip');
-  const POLY   = document.getElementById('poly');
+  const CLOUDS = document.getElementById('clouds');
   const slider = document.getElementById('dur');
   const label  = document.getElementById('durLabel');
   const toggle = document.getElementById('toggle');
   const reseed = document.getElementById('reseed');
 
-  const WIDTH = 1200;                    // ширина одного куска ленты (user units)
-  const HEIGHT = 320;
+  const WIDTH = 1200;
   let durationMs = 35000;                // как ValueAnimator(35000, LinearInterpolator, INFINITE)
   let paused = false;
   let elapsed = 0;
   let last = performance.now();
 
-  // --- генерация low-poly ленты -------------------------------------------
-  // Детерминированный PRNG: обе копии ленты обязаны быть идентичными,
-  // поэтому сид фиксированный (кнопка «Перемешать» меняет его).
+  // отладка/скриншоты: ?phase=0.45 стартует с заданной фазы цикла
+  const phaseParam = parseFloat(new URLSearchParams(location.search).get('phase'));
+  if (!Number.isNaN(phaseParam)) {
+    elapsed = ((phaseParam % 1) + 1) % 1 * durationMs;
+  }
+
   function mulberry32(seed) {
     return function () {
       seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
@@ -125,61 +165,65 @@
     };
   }
 
-  const SIDE = 48;                        // сторона треугольника
-  const ROWH = SIDE * Math.sqrt(3) / 2;   // высота ряда
-  const COLS = WIDTH / SIDE;              // 25 — ровно, чтобы лента стыковалась сама с собой
-  const ROWS = Math.ceil(HEIGHT / ROWH);
-
-  // Палитра референса: красно-оранжевые фасеты
-  const PALETTE = [
-    '#ed1c24', '#e8402a', '#f16137', '#ff6b35', '#ff8c42',
-    '#c62828', '#a31515', '#d0201c', '#b71c1c', '#ff9d2e', '#ec1557',
-  ];
-
-  function shade(hex, k) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = Math.min(255, Math.round(((n >> 16) & 255) * k));
-    const g = Math.min(255, Math.round(((n >> 8) & 255) * k));
-    const b = Math.min(255, Math.round((n & 255) * k));
-    return `rgb(${r},${g},${b})`;
-  }
-
-  function buildPoly(seed) {
+  /*
+   * Композиция облаков. Ключевое отличие от «шума»: пятна образуют ОДНУ связную
+   * гряду через центр слова (светлое ядро) + тёмные массивы по краям.
+   * Всё с мягким альфа-затуханием и с запасом от швов ленты (x=0 / x=1200).
+   */
+  function buildClouds(seed) {
     const rnd = mulberry32(seed);
-    const verts = [];
-    for (let r = 0; r <= ROWS; r++) {
-      const row = [];
-      for (let c = 0; c <= COLS; c++) {
-        let x = c * SIDE, y = r * ROWH;
-        const edgeCol = (c === 0 || c === COLS);
-        const edgeRow = (r === 0 || r === ROWS);
-        if (!(edgeCol && edgeRow)) {
-          if (!edgeCol) x += (rnd() - 0.5) * 14;
-          if (!edgeRow) y += (rnd() - 0.5) * 14;
-        }
-        row.push([x, y]);
-      }
-      verts.push(row);
-    }
+    const j = (v) => (rnd() - 0.5) * v;   // дрожание
 
-    let html = '';
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        const a = verts[r][c],     b = verts[r][c + 1];
-        const d = verts[r + 1][c], e = verts[r + 1][c + 1];
-        const tris = ((r + c) % 2 === 0)
-          ? [[a, b, e], [a, e, d]]
-          : [[a, b, d], [b, e, d]];
-        for (const t of tris) {
-          const k = 0.82 + rnd() * 0.4;
-          html += `<path d="M${t[0][0].toFixed(1)},${t[0][1].toFixed(1)} L${t[1][0].toFixed(1)},${t[1][1].toFixed(1)} L${t[2][0].toFixed(1)},${t[2][1].toFixed(1)} Z" fill="${shade(PALETTE[(rnd() * PALETTE.length) | 0], k)}"/>`;
-        }
-      }
-    }
-    POLY.innerHTML = html;
+    const blobs = [];
+    const push = (x, y, rx, ry, grad, op) => {
+      // держим край ленты чистым: центры и радиусы не должны пересекать x=0/1200
+      const minC = 20, maxC = WIDTH - 20;
+      blobs.push(
+        `<ellipse cx="${(Math.min(maxC, Math.max(minC, x + j(50)))).toFixed(0)}" ` +
+        `cy="${(y + j(36)).toFixed(0)}" ` +
+        `rx="${Math.round(rx * (0.85 + rnd() * 0.3))}" ` +
+        `ry="${Math.round(ry * (0.85 + rnd() * 0.3))}" ` +
+        `fill="url(#${grad})" opacity="${op}"/>`
+      );
+    };
+
+    // 1) тёмные массивы по краям — глубокие, чтобы яркая гряда читалась на их фоне
+    push(180,  60, 240, 120, 'cDark', 1);
+    push(620, 310, 260, 120, 'cDark', 1);
+    push(1020, 60, 220, 110, 'cDark', 1);
+    push(60, 300, 200, 110, 'cDark', 0.95);
+
+    // 2) средне-красные патчи — переходная зона между базой и грядой
+    push(300, 115, 160, 90, 'cRed', 0.85);
+    push(760, 235, 170, 95, 'cRed', 0.8);
+    push(1000, 155, 150, 85, 'cRed', 0.8);
+    push(210, 240, 150, 85, 'cRed', 0.75);
+
+    // 3) связная светлая гряда через центр (соседние пятна перекрываются)
+    const chain = [265, 425, 585, 745, 895];
+    chain.forEach((x, i) => {
+      const y = 175 + Math.sin(i * 1.7) * 26;                 // лёгкая волна
+      push(x, y, 185, 112, i % 2 ? 'cCoral' : 'cOrange', 1);
+    });
+
+    // 4) горячие ядра внутри гряды
+    push(355, 165, 105, 72, 'cOrange', 1);
+    push(530, 175, 115, 78, 'cCoral',  1);
+    push(805, 160, 105, 72, 'cOrange', 1);
+
+    // 5) спекуляры — почти белые ядра, 2–3 штуки
+    push(455, 145, 62, 44, 'cPeach', 1);
+    push(765, 140, 56, 40, 'cWhite', 0.95);
+    if (rnd() < 0.6) push(905, 185, 42, 30, 'cWhite', 0.9);
+
+    // 6) малиновые акценты на стыке гряды и тёмных массивов
+    push(560, 95, 130, 70, 'cRed', 0.7);
+    push(880, 250, 140, 75, 'cRed', 0.7);
+
+    CLOUDS.innerHTML = blobs.join('');
   }
 
-  buildPoly(20261016);
+  buildClouds(20261016);
 
   // --- анимация ------------------------------------------------------------
 
@@ -216,7 +260,7 @@
   });
 
   reseed.addEventListener('click', () => {
-    buildPoly((Math.random() * 0xffffffff) >>> 0);
+    buildClouds((Math.random() * 0xffffffff) >>> 0);
   });
 })();
 </script>
