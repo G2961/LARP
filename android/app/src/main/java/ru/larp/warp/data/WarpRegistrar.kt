@@ -52,8 +52,10 @@ object WarpRegistrar {
     /** Дефолтный anycast-эндпоинт WARP (как в PortalWG). */
     const val DEFAULT_ENDPOINT = "engage.cloudflareclient.com:4500"
 
-    // DNS-резолверы (xbox-dns.ru) как в PortalWG.
-    private const val WARP_DNS = "111.88.96.50, 111.88.96.51, 2a00:ab00:1233:26::50, 2a00:ab00:1233:26::51"
+    // DNS-резолверы по умолчанию: нейтральные Cloudflare + Google. Резолверы
+    // xbox-dns.ru мертвы и отвечали мусорными адресами. Гео-обход нейросетей
+    // включается отдельно: настройки → «DNS-резолвер» (см. WarpDns).
+    private val WARP_DNS = WarpDns.DEFAULT_SERVERS.joinToString(", ")
 
     private const val WARP_MTU = "1280"
     private const val PERSISTENT_KEEPALIVE = "25"

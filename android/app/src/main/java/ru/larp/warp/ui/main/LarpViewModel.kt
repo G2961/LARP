@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import ru.larp.warp.data.Profile
 import ru.larp.warp.data.ProfileStore
 import ru.larp.warp.data.Roles
+import ru.larp.warp.data.WarpDns
 import ru.larp.warp.data.WarpEndpoints
 import ru.larp.warp.data.WarpRegistrar
 import ru.larp.warp.tunnel.EndpointProbe
@@ -79,6 +80,14 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     /** Выбранный в настройках эндпоинт WARP (null — дефолт engage:4500). */
     val warpEndpoint: StateFlow<String?> = profileStore.warpEndpointFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Пресет DNS-резолвера (null — нейтральный Cloudflare+Google). */
+    val warpDns: StateFlow<String?> = profileStore.warpDnsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** DNS-серверы, введённые вручную (действуют для пресета «custom»). */
+    val warpDnsCustom: StateFlow<String> = profileStore.warpDnsCustomFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     /** JSON конфига MASQUE-устройства (null — не зарегистрировано). */
     val masqueConfig: StateFlow<String?> = profileStore.masqueConfigFlow
@@ -409,6 +418,41 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Список DNS-серверов для подмены по id пресета (null — нейтральный дефолт). */
+    fun warpDnsServers(id: String?): List<String> = when (id) {
+        null -> WarpDns.DEFAULT_SERVERS
+        WarpDns.CUSTOM_ID -> WarpDns.parseServers(warpDnsCustom.value) ?: WarpDns.DEFAULT_SERVERS
+        else -> WarpDns.PRESETS.firstOrNull { it.id == id }?.servers ?: WarpDns.DEFAULT_SERVERS
+    }
+
+    fun selectWarpDns(id: String?) {
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value } ?: return
+        if (active.source != WarpRegistrar.AUTO_SOURCE) return
+        viewModelScope.launch {
+            profileStore.setWarpDns(id)
+            applyDnsLive(active)
+        }
+    }
+
+    fun setWarpDnsCustom(raw: String) {
+        viewModelScope.launch {
+            profileStore.setWarpDnsCustom(raw)
+            val active = profiles.value.firstOrNull { it.id == activeProfileId.value } ?: return@launch
+            if (active.source == WarpRegistrar.AUTO_SOURCE && warpDns.value == WarpDns.CUSTOM_ID) {
+                applyDnsLive(active)
+            }
+        }
+    }
+
+    /** Живое применение смены DNS: поднятый WARP-туннель гасим и поднимаем заново. */
+    private suspend fun applyDnsLive(profile: Profile) {
+        val status = tunnelManager.status.value
+        if (status !is TunnelStatus.Up) return
+        if (_scanState.value.running) return
+        tunnelManager.stop()
+        startActiveTunnel(profile)
+    }
+
     /** Переключение протокола основного туннеля (AmneziaWG <-> MASQUE). */
     fun setMasqueProtocol(enabled: Boolean) {
         viewModelScope.launch {
@@ -635,8 +679,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         if (!tunnelManager.isSystemVpnActive()) return
         val active = getActiveProfile() ?: return
         val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
-        val override = if (isAuto) warpEndpoint.value else null
-        val text = override?.let { WarpEndpoints.applyEndpoint(active.text, it) } ?: active.text
+        val text = buildStartText(active)
         val label = WarpEndpoints.extractEndpoint(text) ?: "—"
         // Ползунок «Подключено» сразу: на уровне системы VPN и правда поднят
         tunnelManager.showAdopted(label)
@@ -656,6 +699,20 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Текст конфига для запуска WARP-профиля: подмена эндпоинта и DNS-резолвера
+     * выбранными в настройках. DNS управляется настройками всегда (даже с
+     * нейтральным дефолтом) — это заодно лечит старые профили с мёртвыми
+     * xbox-dns внутри. Кастомные конфиги возвращаем как есть.
+     */
+    private fun buildStartText(profile: Profile): String {
+        if (profile.source != WarpRegistrar.AUTO_SOURCE) return profile.text
+        var text = profile.text
+        warpEndpoint.value?.let { text = WarpEndpoints.applyEndpoint(text, it) }
+        text = WarpDns.applyDns(text, warpDnsServers(warpDns.value))
+        return text
+    }
+
     private fun startActiveTunnel(profile: Profile) {
         viewModelScope.launch {
             // Выбранный в настройках эндпоинт действует только на автосгенерированный
@@ -665,7 +722,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 // WARP: сначала сохранённый эндпоинт, при неудаче — автофоллбэк
                 // до первого живого; выигрышный запоминаем как выбранную точку.
                 val override = warpEndpoint.value
-                val text = override?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
+                val text = buildStartText(profile)
                 tunnelManager.startWithAutoFallback(
                     text,
                     WarpEndpoints.CANDIDATES.map { it.endpoint },

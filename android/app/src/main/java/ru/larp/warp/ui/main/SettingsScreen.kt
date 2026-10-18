@@ -89,6 +89,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import ru.larp.warp.R
 import ru.larp.warp.data.Profile
+import ru.larp.warp.data.WarpDns
 import ru.larp.warp.data.WarpEndpoints
 import ru.larp.warp.data.WarpRegistrar
 import ru.larp.warp.ui.theme.DangerDim
@@ -316,6 +317,11 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
 
             // Секция точки выхода WARP (эндпоинт + колокация)
             EndpointSection(viewModel)
+
+            Spacer(Modifier.height(28.dp))
+
+            // Секция DNS-резолвера (обход геоблокировок нейросетей)
+            DnsSection(viewModel)
 
                 Spacer(Modifier.height(32.dp))
             }
@@ -1084,6 +1090,199 @@ private fun EndpointSection(viewModel: LarpViewModel) {
 private fun extractEndpoint(config: String): String {
     return Regex("Endpoint\\s*=\\s*([^\\s\\n]+)", RegexOption.IGNORE_CASE)
         .find(config)?.groupValues?.get(1)?.trim() ?: "Без эндпоинта"
+}
+
+@Composable
+private fun DnsSection(viewModel: LarpViewModel) {
+    val selected by viewModel.warpDns.collectAsState()
+    val customRaw by viewModel.warpDnsCustom.collectAsState()
+    val profiles by viewModel.profiles.collectAsState()
+    val activeId by viewModel.activeProfileId.collectAsState()
+
+    val activeProfile = profiles.firstOrNull { it.id == activeId }
+    val dnsSelectable = activeProfile?.source == WarpRegistrar.AUTO_SOURCE
+
+    SectionTitle(title = "DNS-резолвер")
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = "Резолвер решает, какие сервисы откроются без «ошибки региона»: часть проектов " +
+            "отвечает адресами своих зарубежных узлов для нейросетей и гео-блокированных сервисов. " +
+            "Смена применяется сразу — поднятый туннель перезапускается с новым DNS.",
+        fontSize = 12.sp,
+        color = SettingsPalette.TextSecondary,
+        lineHeight = 16.sp,
+    )
+    AnimatedVisibility(
+        visible = !dnsSelectable,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+    ) {
+        Column {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим DNS.",
+                fontSize = 12.sp,
+                color = SettingsPalette.TextTertiary,
+                lineHeight = 16.sp,
+            )
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SettingsPalette.GroupCardBg)
+            .border(1.dp, SettingsPalette.GroupCardBorder, RoundedCornerShape(16.dp)),
+    ) {
+        DnsRow(
+            title = "Нейтральный (Cloudflare + Google)",
+            note = "Без гео-обхода — максимальная скорость",
+            servers = WarpDns.DEFAULT_SERVERS,
+            selected = selected == null,
+            enabled = dnsSelectable,
+            onClick = { viewModel.selectWarpDns(null) },
+        )
+
+        WarpDns.PRESETS.forEach { preset ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(SettingsPalette.Divider),
+            )
+            DnsRow(
+                title = preset.title,
+                note = preset.note,
+                servers = preset.servers,
+                selected = selected == preset.id,
+                enabled = dnsSelectable,
+                onClick = { viewModel.selectWarpDns(preset.id) },
+            )
+        }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SettingsPalette.Divider),
+        )
+        DnsRow(
+            title = "Свой список",
+            note = "Свои IP, если у проекта они сменились",
+            servers = null,
+            selected = selected == WarpDns.CUSTOM_ID,
+            enabled = dnsSelectable,
+            onClick = { viewModel.selectWarpDns(WarpDns.CUSTOM_ID) },
+        )
+    }
+
+    // Поле ввода своего списка — только когда пресет выбран
+    AnimatedVisibility(
+        visible = selected == WarpDns.CUSTOM_ID && dnsSelectable,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+    ) {
+        var text by remember(selected) { mutableStateOf(customRaw) }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SettingsPalette.InputBg)
+                    .border(1.dp, SettingsPalette.InputBorder, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = "83.220.169.155, 212.109.195.93",
+                        style = MonoConfig,
+                        color = SettingsPalette.TextTertiary,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = MonoConfig,
+                    cursorBrush = SolidColor(SettingsPalette.RadioActive),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SettingsPalette.ButtonSubmit)
+                    .clickable(enabled = WarpDns.parseServers(text) != null) {
+                        viewModel.setWarpDnsCustom(text)
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Применить",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DnsRow(
+    title: String,
+    note: String,
+    servers: List<String>?,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        RadioDot(selected = selected)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) SettingsPalette.TextPrimary else SettingsPalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = note,
+                fontSize = 11.5.sp,
+                color = SettingsPalette.TextTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (servers != null) {
+                Text(
+                    text = servers.joinToString(", "),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    style = TabularNumbers,
+                    color = SettingsPalette.TextTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 private fun queryFileName(context: android.content.Context, uri: Uri): String? {

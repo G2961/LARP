@@ -26,6 +26,8 @@ class ProfileStore(private val context: Context) {
     private val keyProfilesLegacy = stringPreferencesKey("profiles")
     private val keyActive = stringPreferencesKey("active_id")
     private val keyWarpEndpoint = stringPreferencesKey("warp_endpoint")
+    private val keyWarpDns = stringPreferencesKey("warp_dns")
+    private val keyWarpDnsCustom = stringPreferencesKey("warp_dns_custom")
     private val keyMasqueConfig = stringPreferencesKey("masque_config_json")
     private val keyMasqueProtocol = booleanPreferencesKey("masque_protocol")
     private val keyMasqueSni = stringPreferencesKey("masque_sni")
@@ -61,6 +63,16 @@ class ProfileStore(private val context: Context) {
         prefs[keyWarpEndpoint]
     }
 
+    /** Пресет DNS-резолвера для WARP-профиля (null — нейтральный дефолт). */
+    val warpDnsFlow: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[keyWarpDns]
+    }
+
+    /** DNS-серверы, введённые вручную через запятую (для пресета «custom»). */
+    val warpDnsCustomFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[keyWarpDnsCustom] ?: ""
+    }
+
     /** JSON конфига MASQUE-устройства (из Masque.register), null — не зарегистрировано. */
     val masqueConfigFlow: Flow<String?> = context.dataStore.data.map { prefs ->
         prefs[keyMasqueConfig]
@@ -89,6 +101,18 @@ class ProfileStore(private val context: Context) {
     suspend fun setWarpEndpoint(endpoint: String?) {
         context.dataStore.edit {
             if (endpoint == null) it.remove(keyWarpEndpoint) else it[keyWarpEndpoint] = endpoint
+        }
+    }
+
+    suspend fun setWarpDns(id: String?) {
+        context.dataStore.edit {
+            if (id == null) it.remove(keyWarpDns) else it[keyWarpDns] = id
+        }
+    }
+
+    suspend fun setWarpDnsCustom(servers: String) {
+        context.dataStore.edit {
+            if (servers.isBlank()) it.remove(keyWarpDnsCustom) else it[keyWarpDnsCustom] = servers.trim()
         }
     }
 
