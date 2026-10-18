@@ -103,6 +103,13 @@ class LarpTunnelManager(private val context: Context) {
     @Volatile
     private var lastDefaultNetwork: android.net.Network? = null
 
+    // Декларации обязаны стоять ВЫШЕ init-блока: registerVpnWatcher() внутри
+    // init подписывает колбэк, и ConnectivityThread может дернуть onAvailable
+    // до того, как Kotlin инициализирует свойства ниже — synchronized(null)
+    // падал NPE и убивал весь процесс приложения
+    private val vpnNetworks = mutableSetOf<android.net.Network>()
+    private var vpnNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
     companion object {
         /** Входящий трафик не растёт столько — считаем туннель мёртвым. */
         private const val DEAD_WINDOW_MS = 2_500L
@@ -139,6 +146,23 @@ class LarpTunnelManager(private val context: Context) {
             "https://1.1.1.1/cdn-cgi/trace",
             "https://www.cloudflare.com/cdn-cgi/trace",
         )
+
+        /**
+         * Синглтон процесса. Живой туннель должен переживать переоткрытие
+         * приложения: ViewModel пересоздаётся при каждом запуске Activity,
+         * а GoBackend держит сессию в полях инстанса — новый менеджер слеп
+         * к живому туннелю и пересоздавал TUN-сессию (сброс статистики,
+         * повторный handshake, холодный старт дата-канала). Единый инстанс
+         * делает переоткрытие бесшовным: статус Up и счётчики продолжаются.
+         */
+        @Volatile
+        private var sharedInstance: LarpTunnelManager? = null
+
+        fun getInstance(context: Context): LarpTunnelManager =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance
+                    ?: LarpTunnelManager(context.applicationContext).also { sharedInstance = it }
+            }
     }
 
     init {
@@ -160,9 +184,6 @@ class LarpTunnelManager(private val context: Context) {
             }
         }
     }
-
-    private val vpnNetworks = mutableSetOf<android.net.Network>()
-    private var vpnNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     private fun registerVpnWatcher() {
         if (vpnNetworkCallback != null) return

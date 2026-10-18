@@ -67,7 +67,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val modes: List<MaskMode> = buildModes()
 
     private val profileStore = ProfileStore(app)
-    private val tunnelManager = LarpTunnelManager(app)
+    private val tunnelManager = LarpTunnelManager.getInstance(app)
     private val masqueManager = MasqueManager(app)
 
     val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
@@ -160,10 +160,16 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Подхват выжившего туннеля: после убийства процесса приложения
         // VpnService на уровне системы может остаться поднятым — показываем
-        // «Подключено» и тихо возвращаем туннель под управление процесса
+        // «Подключено» и тихо возвращаем туннель под управление процесса.
+        // Менеджер — синглтон процесса: если процесс пережил свайп, туннель
+        // и так жив под управлением прежнего инстанса — счётчики не сбрасываем
         viewModelScope.launch {
             profiles.first { it.isNotEmpty() }
-            adoptOrphanedTunnel()
+            if (tunnelManager.status.value is TunnelStatus.Up) {
+                runningProfileId = getActiveProfile()?.id
+            } else {
+                adoptOrphanedTunnel()
+            }
         }
         // При смене статуса туннеля генерируем новую случайную роль маскировки
         viewModelScope.launch {
