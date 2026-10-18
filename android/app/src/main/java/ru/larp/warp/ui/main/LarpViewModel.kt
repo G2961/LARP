@@ -158,6 +158,13 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
         }
+        // Подхват выжившего туннеля: после убийства процесса приложения
+        // VpnService на уровне системы может остаться поднятым — показываем
+        // «Подключено» и тихо возвращаем туннель под управление процесса
+        viewModelScope.launch {
+            profiles.first { it.isNotEmpty() }
+            adoptOrphanedTunnel()
+        }
         // При смене статуса туннеля генерируем новую случайную роль маскировки
         viewModelScope.launch {
             tunnelManager.status.collect { status ->
@@ -609,6 +616,38 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         val list = profiles.value
         val activeId = activeProfileId.value
         return list.firstOrNull { it.id == activeId } ?: list.firstOrNull()
+    }
+
+    /**
+     * Подхват выжившего туннеля: VpnService на уровне системы может остаться
+     * поднятым после смерти процесса приложения. Без подхвата UI показывает
+     * «Отключено», хотя трафик реально идёт через VPN.
+     */
+    private fun adoptOrphanedTunnel() {
+        if (tunnelManager.status.value !is TunnelStatus.Down) return
+        if (masqueProtocol.value) return
+        if (!tunnelManager.isSystemVpnActive()) return
+        val active = getActiveProfile() ?: return
+        val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
+        val override = if (isAuto) warpEndpoint.value else null
+        val text = override?.let { WarpEndpoints.applyEndpoint(active.text, it) } ?: active.text
+        val label = WarpEndpoints.extractEndpoint(text) ?: "—"
+        // Ползунок «Подключено» сразу: на уровне системы VPN и правда поднят
+        tunnelManager.showAdopted(label)
+        viewModelScope.launch {
+            val expectedExitHost = if (isAuto) {
+                null
+            } else {
+                Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
+                    .find(text)?.groupValues?.get(1)?.trim()
+            }
+            tunnelManager.adopt(text, expectedExitHost)
+                .onSuccess { runningProfileId = active.id }
+                .onFailure {
+                    _errorMessage.value =
+                        "Туннель пережил закрытие приложения, но подхватить его не удалось — включи VPN заново."
+                }
+        }
     }
 
     private fun startActiveTunnel(profile: Profile) {

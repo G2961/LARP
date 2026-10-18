@@ -241,6 +241,63 @@ class LarpTunnelManager(private val context: Context) {
     }
 
     /**
+     * Поднят ли VPN на уровне системы — в т.ч. выживший после смерти процесса
+     * приложения. Владельца система не сообщает, но для личного VPN-клиента
+     * активный TRANSPORT_VPN на запуске приложения — это наш выживший туннель.
+     */
+    fun isSystemVpnActive(): Boolean {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        return runCatching {
+            cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)
+                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Немедленный «Подключено» в UI на время тихого переподчинения туннеля. */
+    fun showAdopted(endpointLabel: String) {
+        lastEndpointLabel = endpointLabel
+        _status.value = TunnelStatus.Up(endpointLabel)
+    }
+
+    /**
+     * Тихое переподчинение выжившего туннеля: поднимаем его же конфиг через
+     * GoBackend, не прогоняя статус через Preparing/Connecting — UI остаётся
+     * «Подключено». Новая TUN-сессия вытесняет старую, управление
+     * (стоп/стата/вотчдог) возвращается под этот процесс. Счётчики rx/tx после
+     * смерти старого процесса не восстановить — идут с момента подхвата.
+     */
+    suspend fun adopt(configText: String, expectedExitHost: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        restartDepth.incrementAndGet()
+        try {
+            val config = Config.parse(BufferedReader(StringReader(configText)))
+            val primaryEndpoint = config.peers.firstOrNull()?.endpoint?.orElse(null)?.let { ep ->
+                "${ep.host}:${ep.port}"
+            } ?: "—"
+            backend.setState(tunnel, Tunnel.State.UP, config)
+            lastConfigText = configText
+            lastExitHost = expectedExitHost
+            lastEndpointLabel = primaryEndpoint
+            recoveryStage = 0
+            connectGuardFired = false
+            lastColo = null
+            _status.value = TunnelStatus.Up(primaryEndpoint)
+            startStatsPolling(primaryEndpoint)
+            startWatchdog()
+            ru.larp.warp.util.Diagnostics.event("WG: подхвачен выживший туннель ($primaryEndpoint)")
+            scope.launch { refreshColo() }
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.e(tag, "Tunnel adopt failed", t)
+            _status.value = TunnelStatus.Down
+            Result.failure(t)
+        } finally {
+            restartDepth.decrementAndGet()
+        }
+    }
+
+    /**
      * Запуск туннеля с переданным текстом конфигурации WG/AWG.
      *
      * @param expectedExitHost хост/IP из Endpoint конфига. Для кастомных конфигов
@@ -436,16 +493,16 @@ class LarpTunnelManager(private val context: Context) {
 
     /**
      * Вотчдог входящего трафика: стартует ровно с момента «Подключено».
-     * Два критерия мёртвого туннеля:
-     *  1) rx так и не превысил размер handshake-пакета — соединение
-     *     «установилось», но данные не идут (типично после сворачивания
-     *     приложения или смены сети). Одноразовый: как только rx перевалил
-     *     порог, критерий не срабатывает до конца сессии;
-     *  2) за скользящее окно DEAD_WINDOW_MS не пришло ни байта, при этом
-     *     исходящий трафик в том же окне заметен — путь умер посреди работы.
+     * Критерий мёртвого туннеля — исходящий трафик активно растёт в скользящем
+     * окне DEAD_WINDOW_MS, а входящий за то же окно не пришёл ни разу:
+     * кто-то реально пользуется интернетом и не получает ответов. Частный
+     * случай — rx так и не вырос выше handshake-пакета после коннекта.
+     * Оба счётчика стоят — туннель просто простаивает: здоровый неактивный
+     * туннель (rx замер на handshake-байтах, проба живости проходит) раньше
+     * ложно ретраился по кругу.
      * Keepalive-пакеты в окно не помещаются (~32 Б каждые 25 с) и ложных
-     * срабатываний у простаивающего живого туннеля не дают.
-     * В обоих случаях запускается ступенчатое восстановление: ретрай тем же
+     * срабатываний не дают.
+     * Вердикт запускает ступенчатое восстановление: ретрай тем же
      * конфигом → автофоллбэк по эндпоинтам (WARP) → полный перезапуск туннеля.
      * Если не помогло ничего — туннель отключается с сообщением пользователю.
      */
@@ -485,7 +542,10 @@ class LarpTunnelManager(private val context: Context) {
 
                 val stuckAtHandshake = rx <= HANDSHAKE_RX_FLOOR
                 val txImbalance = (tx - txAtWindowStart) >= MIN_TX_FOR_DEAD
-                if (stuckAtHandshake || txImbalance) {
+                // Вердикт только при активном исходящем: если оба счётчика стоят,
+                // туннель просто простаивает — ретраить здоровый неактивный
+                // туннель (проба живости при этом проходит) нельзя
+                if (txImbalance) {
                     // Статистика бэкенда бывает врёт (замирает при живом туннеле),
                     // поэтому перед смертным приговором — активная проба:
                     // HTTP-запрос через туннель. Прошёл — туннель жив, окно в ноль.
@@ -497,12 +557,6 @@ class LarpTunnelManager(private val context: Context) {
                         txAtWindowStart = tx
                         continue
                     }
-                    Log.w(
-                        tag,
-                        "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txInWindow=${tx - txAtWindowStart})",
-                    )
-                    suspicion = 0
-
                     Log.w(
                         tag,
                         "Tunnel considered dead (rx=$rx stuckAtHandshake=$stuckAtHandshake txInWindow=${tx - txAtWindowStart}) stage=$recoveryStage",
