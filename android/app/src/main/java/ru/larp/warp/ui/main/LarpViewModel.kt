@@ -163,7 +163,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure { t ->
                     android.util.Log.w("LarpViewModel", "WARP auto-registration failed", t)
                     _importStatus.value = ImportStatus.Error(
-                        "Автогенерация WARP не удалась: ${t.message}. Проверьте сеть — профиль создастся при следующем запуске.",
+                        "Автогенерация WARP не удалась: ${t.message}. Проверьте сеть, профиль создастся при следующем запуске.",
                     )
                 }
         }
@@ -321,7 +321,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         _errorMessage.value = null
 
         if (_scanState.value.running) {
-            _errorMessage.value = "Идёт скан эндпоинтов — подожди или отмени его в настройках."
+            _errorMessage.value = "Идёт скан эндпоинтов. Подожди или отмени его в настройках."
             return
         }
 
@@ -334,7 +334,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             }
             val configJson = masqueConfig.value
             if (configJson.isNullOrEmpty()) {
-                _errorMessage.value = "MASQUE не зарегистрирован — зарегистрируй устройство в настройках туннелей."
+                _errorMessage.value = "MASQUE не зарегистрирован. Зарегистрируй устройство в настройках туннелей."
                 return
             }
             val permissionIntent = masqueManager.checkVpnPermission()
@@ -489,7 +489,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 _importStatus.value = ImportStatus.Ok("MASQUE-устройство зарегистрировано.")
             }.onFailure { t ->
                 _importStatus.value = ImportStatus.Error(
-                    "Регистрация MASQUE не удалась: ${t.message}. Проверь сеть — Cloudflare может ограничивать частые регистрации.",
+                    "Регистрация MASQUE не удалась: ${t.message}. Проверь сеть, Cloudflare может ограничивать частые регистрации.",
                 )
             }
         }
@@ -534,7 +534,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         val autoProfile = profiles.value.firstOrNull { it.source == WarpRegistrar.AUTO_SOURCE }
         if (autoProfile == null) {
             _importStatus.value = ImportStatus.Error(
-                "Нет профиля «Основной» — включи сеть и перезапусти приложение, чтобы он сгенерировался.",
+                "Нет профиля «Основной». Включи сеть и перезапусти приложение, чтобы он сгенерировался.",
             )
             return
         }
@@ -586,7 +586,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     fun importConfig(text: String?, source: String): Boolean {
         val trimmed = text?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            _importStatus.value = ImportStatus.Error("Пустой конфиг — нечего импортировать.")
+            _importStatus.value = ImportStatus.Error("Пустой конфиг, нечего импортировать.")
             return false
         }
         if (!looksLikeConfig(trimmed)) {
@@ -648,7 +648,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             if (id == null || id == runningProfileId || status !is TunnelStatus.Up) return@launch
             if (_scanState.value.running) {
                 _importStatus.value = ImportStatus.Error(
-                    "Идёт скан эндпоинтов — новый туннель включится после его завершения."
+                    "Идёт скан эндпоинтов, новый туннель включится после его завершения."
                 )
                 return@launch
             }
@@ -694,7 +694,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess { runningProfileId = active.id }
                 .onFailure {
                     _errorMessage.value =
-                        "Туннель пережил закрытие приложения, но подхватить его не удалось — включи VPN заново."
+                        "Туннель пережил закрытие приложения, но подхватить его не удалось. Включи VPN заново."
                 }
         }
     }

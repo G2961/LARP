@@ -490,7 +490,7 @@ class LarpTunnelManager(private val context: Context) {
                 return@withContext Result.success(handshakeOnly)
             }
         }
-        val msg = "Ни один эндпоинт не ответил — проверь интернет или блокировку протокола."
+        val msg = "Ни один эндпоинт не ответил. Проверь интернет или блокировку протокола."
         _status.value = TunnelStatus.Failed(msg)
         Result.failure(IllegalStateException(msg))
     }
@@ -693,7 +693,7 @@ class LarpTunnelManager(private val context: Context) {
             if (cfg == null || connectGuardFired) {
                 restartDepth.incrementAndGet()
                 try {
-                    hardStop("Подключение зависло при ожидании handshake. VPN отключён — включи ещё раз.")
+                    hardStop("Подключение зависло при ожидании handshake. VPN отключён, включи ещё раз.")
                 } finally {
                     restartDepth.decrementAndGet()
                 }

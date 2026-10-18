@@ -1106,8 +1106,8 @@ private fun DnsSection(viewModel: LarpViewModel) {
     Spacer(Modifier.height(6.dp))
     Text(
         text = "Резолвер решает, какие сервисы откроются без «ошибки региона»: часть проектов " +
-            "отвечает адресами своих зарубежных узлов для нейросетей и гео-блокированных сервисов. " +
-            "Смена применяется сразу — поднятый туннель перезапускается с новым DNS.",
+            "отвечает для нейросетей адресами своих зарубежных узлов. Смена применяется сразу. " +
+            "Поднятый туннель перезапускается с новым DNS.",
         fontSize = 12.sp,
         color = SettingsPalette.TextSecondary,
         lineHeight = 16.sp,
@@ -1138,7 +1138,7 @@ private fun DnsSection(viewModel: LarpViewModel) {
     ) {
         DnsRow(
             title = "Нейтральный (Cloudflare + Google)",
-            note = "Без гео-обхода — максимальная скорость",
+            note = "Без гео-обхода, максимальная скорость",
             servers = WarpDns.DEFAULT_SERVERS,
             selected = selected == null,
             enabled = dnsSelectable,
@@ -1267,7 +1267,8 @@ private fun DnsRow(
                 text = note,
                 fontSize = 11.5.sp,
                 color = SettingsPalette.TextTertiary,
-                maxLines = 2,
+                lineHeight = 15.sp,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (servers != null) {
@@ -1277,6 +1278,7 @@ private fun DnsRow(
                     fontFamily = FontFamily.SansSerif,
                     style = TabularNumbers,
                     color = SettingsPalette.TextTertiary,
+                    lineHeight = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
