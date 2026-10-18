@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -101,35 +102,62 @@ import ru.larp.warp.ui.theme.TabularNumbers
 private const val HEADER_SCROLL_THRESHOLD_PX = 36f
 
 private object SettingsPalette {
-    val ScreenBg = Color(0xFF111216)
+    val ScreenBg = Color(0xFF12151C)
 
-    val TopBarButtonBg = Color(0xFF2C323D)
-    val TopBarButtonText = Color(0xFFE4E7ED)
+    val TopBarButtonBg = Color(0xFF262A33)
+    val TopBarButtonText = Color(0xFFE3E5EC)
 
-    val SectionHeader = Color(0xFF7D9BC1)
-    val TextPrimary = Color(0xFFFFFFFF)
-    val TextSecondary = Color(0xFF8E95A2)
-    val TextTertiary = Color(0xFF6B7280)
+    val SectionHeader = Color(0xFFA8C7FA)
+    val TextPrimary = Color(0xFFE3E5EC)
+    val TextSecondary = Color(0xFFA9ADB8)
+    val TextTertiary = Color(0xFF7F8593)
 
-    val ActiveCardBg = Color(0xFF222C3D)
-    val ActiveCardBorder = Color(0xFF2D3B52)
+    val ActiveCardBg = Color(0xFF313A4A)
+    val ActiveCardBorder = Color.Transparent
 
-    val GroupCardBg = Color(0xFF1B1D24)
-    val GroupCardBorder = Color(0xFF252934)
-    val Divider = Color(0xFF252934)
+    val GroupCardBg = Color(0xFF262A33)
+    val GroupCardBorder = Color.Transparent
+    val Divider = Color.Transparent
 
-    val RadioActive = Color(0xFF6B93C7)
-    val RadioInactive = Color(0xFF4A5262)
+    val RadioActive = Color(0xFFA8C7FA)
+    val RadioInactive = Color(0xFF575D6A)
 
-    val StatusConnected = Color(0xFF52D68A)
+    val StatusConnected = Color(0xFF9BDFAC)
 
-    val SheetBg = Color(0xFF1C1F27)
-    val DragHandle = Color(0xFF4A5262)
-    val SheetIcon = Color(0xFF7D9BC1)
+    val SheetBg = Color(0xFF1C202A)
+    val DragHandle = Color(0xFF575D6A)
+    val SheetIcon = Color(0xFFA8C7FA)
 
-    val InputBg = Color(0xFF121418)
-    val InputBorder = Color(0xFF2B303C)
-    val ButtonSubmit = Color(0xFF334A6E)
+    val InputBg = Color(0xFF191D26)
+    val InputBorder = Color(0xFF3A404E)
+    val ButtonSubmit = Color(0xFFA8C7FA)
+
+    // Чипы статусов справа от строк
+    val ChipNeutralBg = Color(0xFF323743)
+    val ChipNeutralText = Color(0xFFA9ADB8)
+    val ChipOkBg = Color(0xFF263A2E)
+    val ChipErrorBg = Color(0xFF3D2727)
+    val ChipErrorText = Color(0xFFF2B8B5)
+
+    // Пастельные подложки иконок с тёмным глифом
+    val IconPastelBlue = Color(0xFFA8C7FA)
+    val IconPastelPink = Color(0xFFF2B8C6)
+    val IconPastelOrange = Color(0xFFF7C599)
+    val IconPastelGreen = Color(0xFFB7DCA9)
+    val IconGlyph = Color(0xFF1C202A)
+    val IconTonalBg = Color(0xFF333947)
+}
+
+/** Форма плашки в группе: внешние углы крупные, внутренние стыки мелкие. */
+private fun groupShape(index: Int, count: Int): RoundedCornerShape {
+    val big = 28.dp
+    val small = 5.dp
+    return RoundedCornerShape(
+        topStart = if (index == 0) big else small,
+        topEnd = if (index == 0) big else small,
+        bottomEnd = if (index == count - 1) big else small,
+        bottomStart = if (index == count - 1) big else small,
+    )
 }
 
 @Composable
@@ -225,7 +253,7 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                 HeaderBar(onBack = onBack, onAdd = ::openAddSheet)
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(24.dp))
 
             Column(
                 Modifier
@@ -233,97 +261,45 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                     .weight(1f)
                     .verticalScroll(scrollState),
             ) {
-                Text(
-                text = "Туннели и конфиги",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.SansSerif,
-                color = SettingsPalette.TextPrimary,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = "AmneziaWG",
-                fontSize = 13.sp,
-                color = SettingsPalette.TextSecondary,
-            )
+                // Блок ошибки импорта (если есть)
+                ImportStatusBanner(status = status, modifier = Modifier.padding(bottom = 16.dp))
 
-            // Блок ошибки импорта (если есть)
-            ImportStatusBanner(status = status, modifier = Modifier.padding(top = 16.dp))
+                // Секция списка профилей
+                SectionTitle(title = "Импортированные туннели")
+                Spacer(Modifier.height(10.dp))
 
-            Spacer(Modifier.height(24.dp))
-
-            // Секция списка профилей
-            SectionTitle(title = "Импортированные туннели")
-            Spacer(Modifier.height(10.dp))
-
-            if (profiles.isEmpty()) {
-                EmptyProfilesCard(onAdd = ::openAddSheet)
-            } else {
-                val activeProfile = profiles.firstOrNull { it.id == activeId }
-                val restProfiles = profiles.filter { it.id != activeId }
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Активный туннель — отдельная карточка со сланцево-синей подсветкой
-                    activeProfile?.let { profile ->
-                        TunnelCard(
-                            profile = profile,
-                            isActive = true,
-                            flat = false,
-                            onSelect = { viewModel.setActiveProfile(profile.id) },
-                            onDelete = { profileToDelete = profile },
-                            onRename = {
-                                renameText = profile.name
-                                profileToRename = profile
-                            },
-                        )
-                    }
-
-                    // Неактивные — объединённая группа с разделителями
-                    if (restProfiles.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(SettingsPalette.GroupCardBg)
-                                .border(1.dp, SettingsPalette.GroupCardBorder, RoundedCornerShape(16.dp)),
-                        ) {
-                            restProfiles.forEachIndexed { index, profile ->
-                                if (index > 0) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(SettingsPalette.Divider),
-                                    )
-                                }
-                                TunnelCard(
-                                    profile = profile,
-                                    isActive = false,
-                                    flat = true,
-                                    onSelect = { viewModel.setActiveProfile(profile.id) },
-                                    onDelete = { profileToDelete = profile },
-                                    onRename = {
-                                        renameText = profile.name
-                                        profileToRename = profile
-                                    },
-                                )
-                            }
+                if (profiles.isEmpty()) {
+                    EmptyProfilesCard(onAdd = ::openAddSheet)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        profiles.forEachIndexed { index, profile ->
+                            TunnelCard(
+                                profile = profile,
+                                isActive = profile.id == activeId,
+                                index = index,
+                                count = profiles.size,
+                                onSelect = { viewModel.setActiveProfile(profile.id) },
+                                onDelete = { profileToDelete = profile },
+                                onRename = {
+                                    renameText = profile.name
+                                    profileToRename = profile
+                                },
+                            )
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
 
-            // Секция точки выхода WARP (эндпоинт + колокация)
-            EndpointSection(viewModel)
+                // Секция точки выхода WARP (эндпоинт + колокация)
+                EndpointSection(viewModel)
 
-            Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
 
-            // Секция DNS-резолвера (обход геоблокировок нейросетей)
-            DnsSection(viewModel)
+                // Секция DNS-резолвера (обход геоблокировок нейросетей)
+                DnsSection(viewModel)
 
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height(24.dp))
             }
         }
 
@@ -396,35 +372,40 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                             },
                         )
                     } else {
-                        SheetActionRow(
-                            icon = Icons.Default.Description,
-                            title = "Выбрать .conf",
-                            subtitle = "Открыть файл",
-                            onClick = {
-                                showAddSheet = false
-                                filePicker.launch(arrayOf("*/*"))
-                            },
-                        )
-                        SheetActionRow(
-                            icon = Icons.Default.ContentPaste,
-                            title = "Из буфера",
-                            subtitle = "Вставить текст",
-                            onClick = {
-                                showAddSheet = false
-                                val clip = clipboardManager.getText()?.text.orEmpty().trim()
-                                if (clip.isNotEmpty()) {
-                                    viewModel.importConfig(clip, "буфер обмена")
-                                } else {
-                                    viewModel.importConfig("", "Буфер обмена пуст")
-                                }
-                            },
-                        )
-                        SheetActionRow(
-                            icon = Icons.Default.Edit,
-                            title = "Ввести вручную",
-                            subtitle = "Ввести параметры конфигурации",
-                            onClick = { manualEntry = true },
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            SheetActionRow(
+                                icon = Icons.Default.Description,
+                                iconBg = SettingsPalette.IconPastelBlue,
+                                title = "Выбрать .conf",
+                                subtitle = "Открыть файл",
+                                onClick = {
+                                    showAddSheet = false
+                                    filePicker.launch(arrayOf("*/*"))
+                                },
+                            )
+                            SheetActionRow(
+                                icon = Icons.Default.ContentPaste,
+                                iconBg = SettingsPalette.IconPastelGreen,
+                                title = "Из буфера",
+                                subtitle = "Вставить текст",
+                                onClick = {
+                                    showAddSheet = false
+                                    val clip = clipboardManager.getText()?.text.orEmpty().trim()
+                                    if (clip.isNotEmpty()) {
+                                        viewModel.importConfig(clip, "буфер обмена")
+                                    } else {
+                                        viewModel.importConfig("", "Буфер обмена пуст")
+                                    }
+                                },
+                            )
+                            SheetActionRow(
+                                icon = Icons.Default.Edit,
+                                iconBg = SettingsPalette.IconPastelOrange,
+                                title = "Ввести вручную",
+                                subtitle = "Ввести параметры конфигурации",
+                                onClick = { manualEntry = true },
+                            )
+                        }
                     }
                 }
             }
@@ -532,12 +513,13 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF1E2128))
+                .background(SettingsPalette.TopBarButtonBg)
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
@@ -545,10 +527,18 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Назад",
                 tint = SettingsPalette.TextPrimary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
-        Spacer(Modifier.weight(1f))
+        Text(
+            text = "Настройки",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Medium,
+            color = SettingsPalette.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
@@ -578,7 +568,7 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
 private fun SectionTitle(title: String) {
     Text(
         text = title,
-        fontSize = 14.5.sp,
+        fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold,
         fontFamily = FontFamily.SansSerif,
         color = SettingsPalette.SectionHeader,
@@ -589,8 +579,9 @@ private fun SectionTitle(title: String) {
 private fun RadioDot(selected: Boolean) {
     Box(
         modifier = Modifier
-            .size(22.dp)
+            .size(24.dp)
             .clip(CircleShape)
+            .background(if (selected) SettingsPalette.RadioActive else Color.Transparent)
             .border(
                 width = 2.dp,
                 color = if (selected) SettingsPalette.RadioActive else SettingsPalette.RadioInactive,
@@ -601,23 +592,24 @@ private fun RadioDot(selected: Boolean) {
         if (selected) {
             Box(
                 Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
-                    .background(SettingsPalette.RadioActive),
+                    .background(SettingsPalette.ScreenBg),
             )
         }
     }
 }
 
 /**
- * Карточка туннеля. flat = true — строка без фона (внутри группы),
- * flat = false — самостоятельная выделенная карточка активного туннеля.
+ * Карточка туннеля: отдельная плашка с позицией в группе (index/count),
+ * выбранный профиль подсвечен тонально.
  */
 @Composable
 private fun TunnelCard(
     profile: Profile,
     isActive: Boolean,
-    flat: Boolean,
+    index: Int,
+    count: Int,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
     onRename: () -> Unit,
@@ -627,31 +619,18 @@ private fun TunnelCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val cardBg by animateColorAsState(
-        targetValue = if (isActive) SettingsPalette.ActiveCardBg else Color.Transparent,
+        targetValue = if (isActive) SettingsPalette.ActiveCardBg else SettingsPalette.GroupCardBg,
         animationSpec = tween(durationMillis = 200),
         label = "tunnelCardBg",
-    )
-    val cardBorder by animateColorAsState(
-        targetValue = if (isActive) SettingsPalette.ActiveCardBorder else Color.Transparent,
-        animationSpec = tween(durationMillis = 200),
-        label = "tunnelCardBorder",
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (flat) {
-                    Modifier
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(cardBg)
-                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
-                },
-            )
+            .clip(groupShape(index, count))
+            .background(cardBg)
             .clickable(onClick = onSelect)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -659,34 +638,35 @@ private fun TunnelCard(
         ) {
             RadioDot(selected = isActive)
 
-            // Название, логотип AmneziaWG и эндпоинт
+            // Логотип в тональном круге
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(SettingsPalette.IconTonalBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_larp_logo),
+                    contentDescription = "AWG",
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            // Название и эндпоинт
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = profile.name,
-                        fontSize = 16.sp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                        color = SettingsPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_larp_logo),
-                        contentDescription = "AWG",
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(3.dp))
-
+                Text(
+                    text = profile.name,
+                    fontSize = 16.sp,
+                    fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                    color = SettingsPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = endpoint,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
                     style = TabularNumbers,
                     color = SettingsPalette.TextSecondary,
                     maxLines = 1,
@@ -736,9 +716,8 @@ private fun EmptyProfilesCard(onAdd: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(SettingsPalette.GroupCardBg)
-            .border(1.dp, SettingsPalette.GroupCardBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onAdd)
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -793,6 +772,7 @@ private fun ImportStatusBanner(status: ImportStatus?, modifier: Modifier = Modif
 @Composable
 private fun SheetActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconBg: Color,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
@@ -800,38 +780,42 @@ private fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(SettingsPalette.GroupCardBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = SettingsPalette.SheetIcon,
-            modifier = Modifier.size(24.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(iconBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = SettingsPalette.IconGlyph,
+                modifier = Modifier.size(20.dp),
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Normal,
                 color = SettingsPalette.TextPrimary,
             )
             Spacer(Modifier.height(1.dp))
             Text(
                 text = subtitle,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 color = SettingsPalette.TextSecondary,
+                lineHeight = 19.sp,
             )
         }
-        Icon(
-            imageVector = Icons.Default.ChevronRight,
-            contentDescription = null,
-            tint = SettingsPalette.TextTertiary,
-            modifier = Modifier.size(20.dp),
-        )
     }
 }
 
@@ -873,17 +857,17 @@ private fun ManualConfigInput(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(SettingsPalette.ButtonSubmit)
                 .clickable(enabled = value.isNotBlank(), onClick = onSubmit)
-                .padding(vertical = 12.dp),
+                .padding(vertical = 13.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = "Импортировать в туннели",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = SettingsPalette.IconGlyph,
             )
         }
     }
@@ -933,16 +917,13 @@ private fun EndpointSection(viewModel: LarpViewModel) {
             }
         }
     }
-    Spacer(Modifier.height(6.dp))
-    Text(
+    Spacer(Modifier.height(10.dp))
+    InfoCard(
         text = "WARP использует anycast, поэтому фактическая точка выхода зависит от маршрута " +
             "до выбранного IP-порта. DME-узел может жёстко фильтровать трафик в сторону Telegram " +
-            "MTProto, поэтому при проблемах с Telegram рекомендуется выбирать альтернативную точку колокации, " +
-            "если она доступна. Например, ARN-узел не имеет такой фильтрации, поэтому Telegram-трафик " +
-            "через него проходит нормально.",
-        fontSize = 12.sp,
-        color = SettingsPalette.TextSecondary,
-        lineHeight = 16.sp,
+            "MTProto, поэтому при проблемах с Telegram рекомендуется выбирать альтернативную точку " +
+            "колокации, если она доступна. Например, ARN-узел не имеет такой фильтрации, поэтому " +
+            "Telegram-трафик через него проходит нормально.",
     )
     AnimatedVisibility(
         visible = !endpointSelectable,
@@ -950,64 +931,47 @@ private fun EndpointSection(viewModel: LarpViewModel) {
         exit = fadeOut() + shrinkVertically(),
     ) {
         Column {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим сервером.",
-                fontSize = 12.sp,
-                color = SettingsPalette.TextTertiary,
-                lineHeight = 16.sp,
-            )
+            Spacer(Modifier.height(8.dp))
+            InfoCard(text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим сервером.")
         }
     }
     Spacer(Modifier.height(10.dp))
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SettingsPalette.GroupCardBg)
-            .border(1.dp, SettingsPalette.GroupCardBorder, RoundedCornerShape(16.dp)),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         WarpEndpoints.CANDIDATES.forEachIndexed { index, candidate ->
             val isSelected = selected == candidate.endpoint ||
                 (selected == null && candidate.endpoint == WarpRegistrar.DEFAULT_ENDPOINT)
             val probe = scan.results[candidate.endpoint]
 
-            if (index > 0) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(SettingsPalette.Divider),
-                )
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(groupShape(index, WarpEndpoints.CANDIDATES.size))
+                    .background(if (isSelected) SettingsPalette.ActiveCardBg else SettingsPalette.GroupCardBg)
                     .clickable(enabled = endpointSelectable) { viewModel.selectWarpEndpoint(candidate.endpoint) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
                     .alpha(if (endpointSelectable) 1f else 0.45f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 RadioDot(selected = isSelected)
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = candidate.endpoint,
-                        fontSize = 13.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        fontFamily = FontFamily.SansSerif,
-                        color = if (isSelected) SettingsPalette.TextPrimary else SettingsPalette.TextSecondary,
+                        fontSize = 16.sp,
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        color = SettingsPalette.TextPrimary,
                         style = TabularNumbers,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = candidate.note,
-                        fontSize = 11.5.sp,
-                        color = SettingsPalette.TextTertiary,
+                        fontSize = 14.sp,
+                        color = SettingsPalette.TextSecondary,
+                        lineHeight = 19.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1015,24 +979,20 @@ private fun EndpointSection(viewModel: LarpViewModel) {
 
                 // Результат последнего скана или индикатор процесса
                 when {
-                    probe != null && probe.reachable -> Text(
+                    probe != null && probe.reachable -> StatusChip(
                         text = buildString {
                             append(probe.latencyMs)
                             append(" ms")
                             probe.colo?.let { append(" · ").append(it) }
                         },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SettingsPalette.StatusConnected,
-                        style = TabularNumbers,
+                        bg = SettingsPalette.ChipOkBg,
+                        tint = SettingsPalette.StatusConnected,
                     )
-                    probe != null -> Text(
+                    probe != null -> StatusChip(
                         text = probe.error ?: "нет ответа",
-                        fontSize = 11.sp,
-                        color = StatusError,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(85.dp),
+                        bg = SettingsPalette.ChipErrorBg,
+                        tint = SettingsPalette.ChipErrorText,
+                        modifier = Modifier.width(120.dp),
                     )
                     scan.running -> Box(
                         modifier = Modifier.padding(end = 4.dp),
@@ -1044,10 +1004,10 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                             color = SettingsPalette.SectionHeader,
                         )
                     }
-                    else -> Text(
+                    else -> StatusChip(
                         text = "не проверен",
-                        fontSize = 11.sp,
-                        color = SettingsPalette.TextTertiary,
+                        bg = SettingsPalette.ChipNeutralBg,
+                        tint = SettingsPalette.ChipNeutralText,
                     )
                 }
             }
@@ -1103,14 +1063,11 @@ private fun DnsSection(viewModel: LarpViewModel) {
     val dnsSelectable = activeProfile?.source == WarpRegistrar.AUTO_SOURCE
 
     SectionTitle(title = "DNS-резолвер")
-    Spacer(Modifier.height(6.dp))
-    Text(
+    Spacer(Modifier.height(10.dp))
+    InfoCard(
         text = "Резолвер решает, какие сервисы откроются без «ошибки региона»: часть проектов " +
             "отвечает для нейросетей адресами своих зарубежных узлов. Смена применяется сразу. " +
             "Поднятый туннель перезапускается с новым DNS.",
-        fontSize = 12.sp,
-        color = SettingsPalette.TextSecondary,
-        lineHeight = 16.sp,
     )
     AnimatedVisibility(
         visible = !dnsSelectable,
@@ -1118,62 +1075,50 @@ private fun DnsSection(viewModel: LarpViewModel) {
         exit = fadeOut() + shrinkVertically(),
     ) {
         Column {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим DNS.",
-                fontSize = 12.sp,
-                color = SettingsPalette.TextTertiary,
-                lineHeight = 16.sp,
-            )
+            Spacer(Modifier.height(8.dp))
+            InfoCard(text = "Доступно только для туннеля «Основной»: активен кастомный конфиг со своим DNS.")
         }
     }
     Spacer(Modifier.height(10.dp))
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SettingsPalette.GroupCardBg)
-            .border(1.dp, SettingsPalette.GroupCardBorder, RoundedCornerShape(16.dp)),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        val rowCount = WarpDns.PRESETS.size + 2
+        var rowIndex = 0
+
         DnsRow(
             title = "Нейтральный (Cloudflare + Google)",
             note = "Без гео-обхода, максимальная скорость",
             servers = WarpDns.DEFAULT_SERVERS,
             selected = selected == null,
             enabled = dnsSelectable,
+            index = rowIndex,
+            count = rowCount,
             onClick = { viewModel.selectWarpDns(null) },
         )
+        rowIndex++
 
         WarpDns.PRESETS.forEach { preset ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(SettingsPalette.Divider),
-            )
             DnsRow(
                 title = preset.title,
                 note = preset.note,
                 servers = preset.servers,
                 selected = selected == preset.id,
                 enabled = dnsSelectable,
+                index = rowIndex,
+                count = rowCount,
                 onClick = { viewModel.selectWarpDns(preset.id) },
             )
+            rowIndex++
         }
 
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(SettingsPalette.Divider),
-        )
         DnsRow(
             title = "Свой список",
             note = "Свои IP, если у проекта они сменились",
             servers = null,
             selected = selected == WarpDns.CUSTOM_ID,
             enabled = dnsSelectable,
+            index = rowIndex,
+            count = rowCount,
             onClick = { viewModel.selectWarpDns(WarpDns.CUSTOM_ID) },
         )
     }
@@ -1216,19 +1161,19 @@ private fun DnsSection(viewModel: LarpViewModel) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(SettingsPalette.ButtonSubmit)
                     .clickable(enabled = WarpDns.parseServers(text) != null) {
                         viewModel.setWarpDnsCustom(text)
                     }
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "Применить",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = SettingsPalette.IconGlyph,
                 )
             }
         }
@@ -1242,48 +1187,107 @@ private fun DnsRow(
     servers: List<String>?,
     selected: Boolean,
     enabled: Boolean,
+    index: Int,
+    count: Int,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(groupShape(index, count))
+            .background(if (selected) SettingsPalette.ActiveCardBg else SettingsPalette.GroupCardBg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp)
             .alpha(if (enabled) 1f else 0.45f),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RadioDot(selected = selected)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 13.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) SettingsPalette.TextPrimary else SettingsPalette.TextSecondary,
+                fontSize = 16.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = SettingsPalette.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = note,
-                fontSize = 11.5.sp,
-                color = SettingsPalette.TextTertiary,
-                lineHeight = 15.sp,
+                fontSize = 14.sp,
+                color = SettingsPalette.TextSecondary,
+                lineHeight = 19.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (servers != null) {
                 Text(
                     text = servers.joinToString(", "),
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     fontFamily = FontFamily.SansSerif,
                     style = TabularNumbers,
                     color = SettingsPalette.TextTertiary,
-                    lineHeight = 14.sp,
+                    lineHeight = 16.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+/** Пояснение в виде плашки с маленькой иконкой (i) и серым текстом. */
+@Composable
+private fun InfoCard(text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(SettingsPalette.GroupCardBg)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Info,
+            contentDescription = null,
+            tint = SettingsPalette.TextTertiary,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(15.dp),
+        )
+        Text(
+            text = text,
+            fontSize = 13.5.sp,
+            color = SettingsPalette.TextSecondary,
+            lineHeight = 19.sp,
+        )
+    }
+}
+
+/** Компактный чип статуса справа от строки. */
+@Composable
+private fun StatusChip(
+    text: String,
+    bg: Color,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
