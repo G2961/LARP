@@ -138,6 +138,10 @@ private object SettingsPalette {
     val ChipOkBg = Color(0xFF263A2E)
     val ChipErrorBg = Color(0xFF3D2727)
     val ChipErrorText = Color(0xFFF2B8B5)
+    val StatusSlow = Color(0xFFE8D48B)
+
+    // Фон информационных подсказок — чуть темнее обычных плашек
+    val InfoBg = Color(0xFF1E222C)
 
     // Пастельные подложки иконок с тёмным глифом
     val IconPastelBlue = Color(0xFFA8C7FA)
@@ -266,7 +270,7 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
 
                 // Секция списка профилей
                 SectionTitle(title = "Импортированные туннели")
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
 
                 if (profiles.isEmpty()) {
                     EmptyProfilesCard(onAdd = ::openAddSheet)
@@ -289,17 +293,17 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
                     }
                 }
 
-                Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
 
                 // Секция точки выхода WARP (эндпоинт + колокация)
                 EndpointSection(viewModel)
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(28.dp))
 
                 // Секция DNS-резолвера (обход геоблокировок нейросетей)
                 DnsSection(viewModel)
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(28.dp))
             }
         }
 
@@ -579,9 +583,7 @@ private fun SectionTitle(title: String) {
 private fun RadioDot(selected: Boolean) {
     Box(
         modifier = Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .background(if (selected) SettingsPalette.RadioActive else Color.Transparent)
+            .size(22.dp)
             .border(
                 width = 2.dp,
                 color = if (selected) SettingsPalette.RadioActive else SettingsPalette.RadioInactive,
@@ -592,9 +594,9 @@ private fun RadioDot(selected: Boolean) {
         if (selected) {
             Box(
                 Modifier
-                    .size(9.dp)
+                    .size(10.dp)
                     .clip(CircleShape)
-                    .background(SettingsPalette.ScreenBg),
+                    .background(SettingsPalette.RadioActive),
             )
         }
     }
@@ -624,17 +626,24 @@ private fun TunnelCard(
         label = "tunnelCardBg",
     )
 
+    val shape = groupShape(index, count)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(groupShape(index, count))
+            .clip(shape)
             .background(cardBg)
+            .border(
+                width = 1.dp,
+                color = if (isActive) SettingsPalette.RadioActive.copy(alpha = 0.3f) else Color.Transparent,
+                shape = shape,
+            )
             .clickable(onClick = onSelect)
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RadioDot(selected = isActive)
 
@@ -917,7 +926,7 @@ private fun EndpointSection(viewModel: LarpViewModel) {
             }
         }
     }
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(12.dp))
     InfoCard(
         text = "WARP использует anycast, поэтому фактическая точка выхода зависит от маршрута " +
             "до выбранного IP-порта. DME-узел может жёстко фильтровать трафик в сторону Telegram " +
@@ -942,12 +951,18 @@ private fun EndpointSection(viewModel: LarpViewModel) {
             val isSelected = selected == candidate.endpoint ||
                 (selected == null && candidate.endpoint == WarpRegistrar.DEFAULT_ENDPOINT)
             val probe = scan.results[candidate.endpoint]
+            val shape = groupShape(index, WarpEndpoints.CANDIDATES.size)
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(groupShape(index, WarpEndpoints.CANDIDATES.size))
+                    .clip(shape)
                     .background(if (isSelected) SettingsPalette.ActiveCardBg else SettingsPalette.GroupCardBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isSelected) SettingsPalette.RadioActive.copy(alpha = 0.3f) else Color.Transparent,
+                        shape = shape,
+                    )
                     .clickable(enabled = endpointSelectable) { viewModel.selectWarpEndpoint(candidate.endpoint) }
                     .padding(horizontal = 18.dp, vertical = 14.dp)
                     .alpha(if (endpointSelectable) 1f else 0.45f),
@@ -963,7 +978,8 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                         fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                         color = SettingsPalette.TextPrimary,
                         style = TabularNumbers,
-                        maxLines = 1,
+                        lineHeight = 20.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
@@ -977,23 +993,46 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                     )
                 }
 
-                // Результат последнего скана или индикатор процесса
+                // Результат последнего скана: цветная точка и пинг; до проверки — ничего
                 when {
-                    probe != null && probe.reachable -> StatusChip(
-                        text = buildString {
-                            append(probe.latencyMs)
-                            append(" ms")
-                            probe.colo?.let { append(" · ").append(it) }
-                        },
-                        bg = SettingsPalette.ChipOkBg,
-                        tint = SettingsPalette.StatusConnected,
-                    )
-                    probe != null -> StatusChip(
-                        text = probe.error ?: "нет ответа",
-                        bg = SettingsPalette.ChipErrorBg,
-                        tint = SettingsPalette.ChipErrorText,
-                        modifier = Modifier.width(120.dp),
-                    )
+                    probe != null && probe.reachable -> {
+                        val tint = when {
+                            probe.latencyMs < 100 -> SettingsPalette.StatusConnected
+                            probe.latencyMs < 300 -> SettingsPalette.StatusSlow
+                            else -> SettingsPalette.ChipErrorText
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
+                            Text(
+                                text = buildString {
+                                    append(probe.latencyMs)
+                                    append(" ms")
+                                    probe.colo?.let { append(" · ").append(it) }
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tint,
+                                style = TabularNumbers,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    probe != null -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(SettingsPalette.ChipErrorText))
+                        Text(
+                            text = "нет ответа",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SettingsPalette.ChipErrorText,
+                            maxLines = 1,
+                        )
+                    }
                     scan.running -> Box(
                         modifier = Modifier.padding(end = 4.dp),
                         contentAlignment = Alignment.Center,
@@ -1004,11 +1043,6 @@ private fun EndpointSection(viewModel: LarpViewModel) {
                             color = SettingsPalette.SectionHeader,
                         )
                     }
-                    else -> StatusChip(
-                        text = "не проверен",
-                        bg = SettingsPalette.ChipNeutralBg,
-                        tint = SettingsPalette.ChipNeutralText,
-                    )
                 }
             }
         }
@@ -1063,7 +1097,7 @@ private fun DnsSection(viewModel: LarpViewModel) {
     val dnsSelectable = activeProfile?.source == WarpRegistrar.AUTO_SOURCE
 
     SectionTitle(title = "DNS-резолвер")
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(12.dp))
     InfoCard(
         text = "Резолвер решает, какие сервисы откроются без «ошибки региона»: часть проектов " +
             "отвечает для нейросетей адресами своих зарубежных узлов. Смена применяется сразу. " +
@@ -1191,11 +1225,17 @@ private fun DnsRow(
     count: Int,
     onClick: () -> Unit,
 ) {
+    val shape = groupShape(index, count)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(groupShape(index, count))
+            .clip(shape)
             .background(if (selected) SettingsPalette.ActiveCardBg else SettingsPalette.GroupCardBg)
+            .border(
+                width = 1.dp,
+                color = if (selected) SettingsPalette.RadioActive.copy(alpha = 0.3f) else Color.Transparent,
+                shape = shape,
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp)
             .alpha(if (enabled) 1f else 0.45f),
@@ -1207,9 +1247,9 @@ private fun DnsRow(
             Text(
                 text = title,
                 fontSize = 16.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = FontWeight.Medium,
                 color = SettingsPalette.TextPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
@@ -1218,18 +1258,18 @@ private fun DnsRow(
                 fontSize = 14.sp,
                 color = SettingsPalette.TextSecondary,
                 lineHeight = 19.sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (servers != null) {
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = servers.joinToString(", "),
-                    fontSize = 12.5.sp,
-                    fontFamily = FontFamily.SansSerif,
-                    style = TabularNumbers,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
                     color = SettingsPalette.TextTertiary,
                     lineHeight = 16.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1237,15 +1277,15 @@ private fun DnsRow(
     }
 }
 
-/** Пояснение в виде плашки с маленькой иконкой (i) и серым текстом. */
+/** Пояснение в виде приглушённой плашки с иконкой (i) и серым текстом. */
 @Composable
 private fun InfoCard(text: String, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(SettingsPalette.GroupCardBg)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .clip(RoundedCornerShape(28.dp))
+            .background(SettingsPalette.InfoBg)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1254,39 +1294,14 @@ private fun InfoCard(text: String, modifier: Modifier = Modifier) {
             contentDescription = null,
             tint = SettingsPalette.TextTertiary,
             modifier = Modifier
-                .padding(top = 2.dp)
-                .size(15.dp),
+                .padding(top = 1.dp)
+                .size(20.dp),
         )
         Text(
             text = text,
-            fontSize = 13.5.sp,
+            fontSize = 13.sp,
             color = SettingsPalette.TextSecondary,
-            lineHeight = 19.sp,
-        )
-    }
-}
-
-/** Компактный чип статуса справа от строки. */
-@Composable
-private fun StatusChip(
-    text: String,
-    bg: Color,
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(bg)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        Text(
-            text = text,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            lineHeight = 18.sp,
         )
     }
 }
