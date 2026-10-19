@@ -69,16 +69,16 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                         append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
                             .append(q(binDir)).append("\\").append(f).append("' -Force; ")
                     }
-                    append("if (-not (Get-Service LARP -ErrorAction SilentlyContinue)) { ")
-                    append("New-Service -Name LARP -BinaryPathName '\\\"")
-                        .append(q(binDir.resolve("larp-helper.exe")))
-                        .append("\\\" -conf \\\"").append(q(confPath)).append("\\\"' ")
-                    append("-DisplayName 'LARP Tunnel' -StartupType Manual | Out-Null }; ")
+                    append("sc.exe stop LARP | Out-Null; sc.exe delete LARP | Out-Null; ")
+                    append("New-Service -Name LARP -BinaryPathName '")
+                        .append('"').append(q(binDir.resolve("larp-helper.exe")))
+                        .append("\" -conf \"").append(q(confPath)).append("\"' ")
+                    append("-DisplayName 'LARP Tunnel' -StartupType Manual | Out-Null; ")
                     append("Start-Service LARP")
                 }
 
                 val output = runElevated(inner)
-                if (output.exit != 0 && !output.text.contains("already exists", ignoreCase = true)) {
+                if (output.exit != 0) {
                     error("Не удалось установить службу (exit=${output.exit}). ${output.text.take(300)}")
                 }
 
