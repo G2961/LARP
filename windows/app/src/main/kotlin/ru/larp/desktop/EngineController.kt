@@ -16,6 +16,7 @@ import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.Base64
 
 sealed interface TunnelStatus {
     data object Down : TunnelStatus
@@ -59,11 +60,22 @@ class EngineController(private val scope: CoroutineScope) {
                 val exe = resolveEngine()
                     ?: error("larp-engine.exe не найден. Положи его в %APPDATA%\\LARP\\engine или рядом с приложением (см. README).")
 
-                val args = "-conf \"${Store.confPath}\" -name LARP -api $apiAddr"
-                val ps = "Start-Process -FilePath '${exe}' -ArgumentList '$args' -Verb RunAs -WindowStyle Hidden"
-                val shell = ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
-                    .redirectErrorStream(true)
-                    .start()
+                val logPath = Paths.get(System.getenv("APPDATA") ?: ".", "LARP", "engine.log")
+                runCatching { Files.deleteIfExists(logPath) }
+
+                // UAC-элевация: команда движка уходит через -EncodedCommand
+                // (base64 UTF-16LE) — вложенные кавычки не ломаются. Редирект
+                // вывода в лог делает сама повышенная оболочка (*>), потому что
+                // Start-Process с -Verb не совместим с -RedirectStandardError.
+                fun q(s: Any): String = s.toString().replace("'", "''")
+                val inner = "& '${q(exe)}' -conf '${q(Store.confPath)}' -name LARP -api $apiAddr *> '${q(logPath)}'"
+                val encoded = Base64.getEncoder().encodeToString(inner.toByteArray(Charsets.UTF_16LE))
+                val ps = "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList " +
+                    "'-NoProfile','-EncodedCommand','$encoded'"
+                val shell = ProcessBuilder(
+                    "powershell", "-NoProfile", "-Command",
+                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps,
+                ).redirectErrorStream(true).start()
                 val shellOut = shell.inputStream.bufferedReader().readText()
                 if (shell.waitFor() != 0) {
                     error("UAC отклонён или PowerShell недоступен. $shellOut")
@@ -80,7 +92,13 @@ class EngineController(private val scope: CoroutineScope) {
                     if (_status.value !is TunnelStatus.Connecting) return@launch
                 }
                 if (!apiUp && _status.value is TunnelStatus.Connecting) {
-                    error("Движок не открыл API за 20с. Проверь, что wintun.dll лежит рядом с larp-engine.exe.")
+                    val logTail = runCatching {
+                        Files.readAllLines(logPath).takeLast(8).joinToString("\n")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    error(
+                        "Движок не поднялся за 20с."
+                            + (logTail?.let { " Лог: $it" } ?: " Лог движка пуст — проверь wintun.dll рядом с larp-engine.exe."),
+                    )
                 }
 
                 _status.value = TunnelStatus.Up
