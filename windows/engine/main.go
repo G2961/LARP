@@ -58,6 +58,15 @@ func main() {
 
 	logger := device.NewLogger(device.LogLevelError, fmt.Sprintf("(%s) ", *ifaceName))
 
+	// Фиксированный GUID адаптера: wintun переиспользует один и тот же адаптер
+	// между запусками, вместо плодления "LARP 2", "LARP 3"…
+	tun.WintunStaticRequestedGUID = &windows.GUID{
+		Data1: 0x6C9E1B54,
+		Data2: 0x3A2D,
+		Data3: 0x4E8F,
+		Data4: [8]byte{0x9C, 0x01, 0x5A, 0x7B, 0x2D, 0x8E, 0x4F, 0x10},
+	}
+
 	raw, err := os.ReadFile(*confPath)
 	if err != nil {
 		log.Fatalf("Не удалось прочитать конфиг: %v", err)

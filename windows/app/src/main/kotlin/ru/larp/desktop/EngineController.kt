@@ -77,7 +77,8 @@ class EngineController(private val scope: CoroutineScope) {
                 // НЕЗАВИСИМЫМ скрытым процессом (с редиректами, без -Verb — мы
                 // уже elevated) и сразу завершается: движок не привязан к жизни
                 // оболочки, а свой вывод пишет в файлы.
-                val inner = "Start-Process -FilePath '${q(exe)}' " +
+                val inner = "Stop-Process -Name larp-engine -Force -ErrorAction SilentlyContinue; " +
+                    "Start-Process -FilePath '${q(exe)}' " +
                     "-ArgumentList '-conf','${q(Store.confPath)}','-name','LARP','-api','$apiAddr','-log','${q(detailLog)}' " +
                     "-WindowStyle Hidden " +
                     "-RedirectStandardError '${q(errLog)}' -RedirectStandardOut '${q(outLog)}'"
@@ -93,9 +94,10 @@ class EngineController(private val scope: CoroutineScope) {
                     error("UAC отклонён или PowerShell недоступен. $shellOut")
                 }
 
-                // Ждём появления TCP-API движка.
+                // Ждём появления TCP-API движка (создание адаптера на системе
+                // с накопившимися wintun-устройствами может занять время).
                 var apiUp = false
-                val deadline = System.currentTimeMillis() + 20_000
+                val deadline = System.currentTimeMillis() + 45_000
                 while (System.currentTimeMillis() < deadline) {
                     if (apiRequest("get=1\n\n") != null) {
                         apiUp = true
