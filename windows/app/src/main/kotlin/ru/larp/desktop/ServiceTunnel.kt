@@ -64,15 +64,16 @@ class ServiceTunnel(private val scope: CoroutineScope) {
 
                 fun q(s: Any): String = s.toString().replace("'", "''")
                 val inner = buildString {
+                    append("sc.exe stop LARP >NUL 2>&1; sc.exe delete LARP >NUL 2>&1; ")
                     append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null; ")
                     for (f in listOf("larp-helper.exe", "tunnel.dll", "wintun.dll")) {
                         append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
                             .append(q(binDir)).append("\\").append(f).append("' -Force; ")
                     }
-                    append("sc.exe stop LARP | Out-Null; sc.exe delete LARP | Out-Null; ")
                     append("New-Service -Name LARP -BinaryPathName '")
                         .append('"').append(q(binDir.resolve("larp-helper.exe")))
-                        .append("\" -conf \"").append(q(confPath)).append("\"' ")
+                        .append("\" -confFile \"").append(q(confPath))
+                        .append("\" -name LARP -stats \"").append(q(statsPath)).append("\"' ")
                     append("-DisplayName 'LARP Tunnel' -StartupType Manual | Out-Null; ")
                     append("Start-Service LARP")
                 }
@@ -130,27 +131,33 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             .trim().equals("Running", ignoreCase = true)
 
     private fun refreshOnce() {
-        val out = powershellOut(
-            "(Get-Service LARP -ErrorAction SilentlyContinue).Status; " +
-                "\$a = Get-NetAdapterStatistics -Name 'LARP*' -ErrorAction SilentlyContinue; " +
-                "\$a.ReceivedBytes; \$a.SentBytes",
-        )
-        val lines = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val running = lines.firstOrNull()?.equals("Running", ignoreCase = true) == true
-        val rx = lines.getOrNull(1)?.toLongOrNull() ?: 0L
-        val tx = lines.getOrNull(2)?.toLongOrNull() ?: 0L
-        _status.value = when {
-            running -> TunnelStatus.Up
-            else -> TunnelStatus.Down
+        val running = queryServiceRunning()
+        val stats = readStats()
+        if (!busy.get()) {
+            _status.value = if (running) TunnelStatus.Up else TunnelStatus.Down
         }
-        _stats.value = TunnelStats(rx, tx)
+        _stats.value = stats
     }
+
+    /** stats.txt: rx\ntx\nhandshake\nendpoint (пишет хелпер из UAPI-пайпа). */
+    private fun readStats(): TunnelStats = runCatching {
+        val lines = Files.readAllLines(statsPath)
+        TunnelStats(
+            rxBytes = lines.getOrNull(0)?.toLongOrNull() ?: 0L,
+            txBytes = lines.getOrNull(1)?.toLongOrNull() ?: 0L,
+            lastHandshakeSec = lines.getOrNull(2)?.toLongOrNull() ?: -1L,
+            endpoint = lines.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "—",
+        )
+    }.getOrDefault(TunnelStats())
 
     private fun serviceConfPath(): Path =
         Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "larp.conf")
 
     private val binDir: Path =
         Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "bin")
+
+    private val statsPath: Path =
+        Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "stats.txt")
 
     /** Папка с бинарниками туннеля: рядом с exe приложения или его родителем. */
     private fun resolveAssets(): Path? {
