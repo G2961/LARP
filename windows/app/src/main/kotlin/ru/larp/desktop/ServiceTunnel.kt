@@ -23,7 +23,12 @@ sealed interface TunnelStatus {
     data class Failed(val error: String) : TunnelStatus
 }
 
-data class TunnelStats(val rxBytes: Long = 0L, val txBytes: Long = 0L)
+data class TunnelStats(
+    val rxBytes: Long = 0L,
+    val txBytes: Long = 0L,
+    val lastHandshakeSec: Long = -1L,
+    val endpoint: String = "—",
+)
 
 /**
  * Туннель на Windows = служба LARP. Служебный процесс (larp-helper.exe)
