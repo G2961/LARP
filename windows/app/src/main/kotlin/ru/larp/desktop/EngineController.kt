@@ -63,14 +63,24 @@ class EngineController(private val scope: CoroutineScope) {
                 val exe = resolveEngine()
                     ?: error("larp-engine.exe не найден. Положи его в %APPDATA%\\LARP\\engine или рядом с приложением (см. README).")
 
-                val logPath = Paths.get(System.getenv("APPDATA") ?: ".", "LARP", "engine.log")
-                runCatching { Files.deleteIfExists(logPath) }
+                val errLog = Paths.get(System.getenv("APPDATA") ?: ".", "LARP", "engine-err.log")
+                val outLog = Paths.get(System.getenv("APPDATA") ?: ".", "LARP", "engine-out.log")
+                val detailLog = Paths.get(System.getenv("APPDATA") ?: ".", "LARP", "engine-detail.log")
+                runCatching {
+                    listOf(errLog, outLog, detailLog).forEach { Files.deleteIfExists(it) }
+                }
 
-                // UAC-элевация: команда движка уходит через -EncodedCommand
-                // (base64 UTF-16LE) — вложенные кавычки не ломаются. Редирект
-                // вывода в лог делает сама повышенная оболочка (*>).
                 fun q(s: Any): String = s.toString().replace("'", "''")
-                val inner = "& '${q(exe)}' -conf '${q(Store.confPath)}' -name LARP -api $apiAddr *> '${q(logPath)}'"
+
+                // UAC-элевация через -EncodedCommand (base64 UTF-16LE) — вложенные
+                // кавычки не ломаются. Повышенная оболочка стартует движок
+                // НЕЗАВИСИМЫМ скрытым процессом (с редиректами, без -Verb — мы
+                // уже elevated) и сразу завершается: движок не привязан к жизни
+                // оболочки, а свой вывод пишет в файлы.
+                val inner = "Start-Process -FilePath '${q(exe)}' " +
+                    "-ArgumentList '-conf','${q(Store.confPath)}','-name','LARP','-api','$apiAddr','-log','${q(detailLog)}' " +
+                    "-WindowStyle Hidden " +
+                    "-RedirectStandardError '${q(errLog)}' -RedirectStandardOut '${q(outLog)}'"
                 val encoded = Base64.getEncoder().encodeToString(inner.toByteArray(Charsets.UTF_16LE))
                 val ps = "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList " +
                     "'-NoProfile','-EncodedCommand','$encoded'"
@@ -78,36 +88,31 @@ class EngineController(private val scope: CoroutineScope) {
                     "powershell", "-NoProfile", "-Command",
                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps,
                 ).redirectErrorStream(true).start()
+                if (shell.waitFor() != 0) {
+                    val shellOut = shell.inputStream.bufferedReader().readText()
+                    error("UAC отклонён или PowerShell недоступен. $shellOut")
+                }
 
-                // Ждём появления TCP-API. Если оболочка умерла раньше — движок
-                // упал (или UAC отклонили): забираем её вывод для диагностики.
+                // Ждём появления TCP-API движка.
                 var apiUp = false
-                var shellDied = false
-                var shellOutput = ""
                 val deadline = System.currentTimeMillis() + 20_000
                 while (System.currentTimeMillis() < deadline) {
                     if (apiRequest("get=1\n\n") != null) {
                         apiUp = true
                         break
                     }
-                    if (!shell.isAlive) {
-                        shellDied = true
-                        shellOutput = shell.inputStream.bufferedReader().readText()
-                        break
-                    }
-                    delay(250)
+                    delay(300)
                     if (_status.value !is TunnelStatus.Connecting) return@launch
                 }
                 if (!apiUp && _status.value is TunnelStatus.Connecting) {
-                    val logTail = runCatching {
-                        Files.readAllLines(logPath).takeLast(8).joinToString("\n")
-                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val tails = listOf(errLog to "stderr", detailLog to "detail").mapNotNull { (p, label) ->
+                        runCatching { Files.readAllLines(p).takeLast(6).joinToString("\n") }
+                            .getOrNull()?.takeIf { it.isNotBlank() }
+                            ?.let { "[$label] $it" }
+                    }
                     error(
-                        buildString {
-                            append(if (shellDied) "Движок завершился с ошибкой." else "Движок не поднялся за 20с.")
-                            shellOutput.takeIf { it.isNotBlank() }?.let { append(" Вывод: ").append(it.take(400)) }
-                            logTail?.let { append(" Лог: ").append(it) }
-                        },
+                        "Движок не поднялся за 20с."
+                            + (tails.joinToString(" | ").takeIf { it.isNotBlank() }?.let { " $it" } ?: ""),
                     )
                 }
 

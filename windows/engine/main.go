@@ -17,6 +17,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -40,11 +41,19 @@ func main() {
 		confPath  = flag.String("conf", "", "путь к AWG-конфигу")
 		ifaceName = flag.String("name", "LARP", "имя wintun-адаптера")
 		apiAddr   = flag.String("api", "127.0.0.1:58700", "локальный TCP-API (UAPI-протокол)")
+		logPath   = flag.String("log", "", "файл детального лога (пусто — только stderr)")
 		checkOnly = flag.Bool("check", false, "только разобрать конфиг и выйти (без адаптера и сети)")
 	)
 	flag.Parse()
 	if *confPath == "" {
 		log.Fatal("-conf обязателен")
+	}
+
+	if *logPath != "" {
+		if f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+			defer f.Close()
+			log.SetOutput(io.MultiWriter(os.Stderr, f))
+		}
 	}
 
 	logger := device.NewLogger(device.LogLevelError, fmt.Sprintf("(%s) ", *ifaceName))
