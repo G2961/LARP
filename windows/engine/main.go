@@ -14,13 +14,14 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"errors"
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -39,6 +40,7 @@ func main() {
 		confPath  = flag.String("conf", "", "путь к AWG-конфигу")
 		ifaceName = flag.String("name", "LARP", "имя wintun-адаптера")
 		apiAddr   = flag.String("api", "127.0.0.1:58700", "локальный TCP-API (UAPI-протокол)")
+		checkOnly = flag.Bool("check", false, "только разобрать конфиг и выйти (без адаптера и сети)")
 	)
 	flag.Parse()
 	if *confPath == "" {
@@ -51,9 +53,23 @@ func main() {
 	if err != nil {
 		log.Fatalf("Не удалось прочитать конфиг: %v", err)
 	}
-	config, err := conf.FromWgQuickWithUnknownEncoding(string(raw), *ifaceName)
+	rawStr, err := resolveEndpoints(string(raw))
+	if err != nil {
+		log.Fatalf("Не удалось резолвить Endpoint: %v", err)
+	}
+	config, err := conf.FromWgQuickWithUnknownEncoding(rawStr, *ifaceName)
 	if err != nil {
 		log.Fatalf("Не удалось разобрать конфиг: %v", err)
+	}
+	uapiConf, err := config.ToUAPI()
+	if err != nil {
+		log.Fatalf("Не удалось подготовить UAPI-конфиг: %v", err)
+	}
+
+	if *checkOnly {
+		fmt.Printf("OK: peers=%d, addresses=%d, dns=%d, junk-параметры приняты, uapi-конфиг %d байт\n",
+			len(config.Peers), len(config.Interface.Addresses), len(config.Interface.DNS), len(uapiConf))
+		return
 	}
 
 	tunDevice, err := tun.CreateTUN(*ifaceName, int(config.Interface.MTU))
@@ -74,10 +90,6 @@ func main() {
 		log.Fatalf("Не удалось настроить адреса/маршруты: %v", err)
 	}
 
-	uapiConf, err := config.ToUAPI()
-	if err != nil {
-		log.Fatalf("Не удалось подготовить UAPI-конфиг: %v", err)
-	}
 	if err := dev.IpcSet(uapiConf); err != nil {
 		log.Fatalf("Не удалось применить конфиг к ядру: %v", err)
 	}
@@ -334,5 +346,42 @@ func cleanupAddressesOnDisconnectedInterfaces(family winipcfg.AddressFamily, add
 	}
 }
 
-var errUnused = errors.New("unused") // placeholder для будущих расширений
-var _ = errUnused
+// resolveEndpoints заменяет доменные Endpoint'ы в тексте конфига на IP.
+// Резолв: сначала системный резолвер, при сбое — напрямую через публичные
+// DNS (1.1.1.1, 8.8.8.8), чтобы транзиентный сбой провайдерского DNS не
+// ронял запуск (ToUAPI после этого остаётся без DNS-зависимости).
+func resolveEndpoints(configText string) (string, error) {
+	re := regexp.MustCompile(`(?m)^(Endpoint\s*=\s*)([^\s#]+)$`)
+	resolvers := []*net.Resolver{net.DefaultResolver}
+	for _, dns := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
+		server := dns
+		resolvers = append(resolvers, &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, server)
+			},
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	return re.ReplaceAllStringFunc(configText, func(line string) string {
+		parts := re.FindStringSubmatch(line)
+		if parts == nil {
+			return line
+		}
+		host, port, err := net.SplitHostPort(parts[2])
+		if err != nil || net.ParseIP(host) != nil {
+			return line // уже IP или нераспарсимо — оставить как есть
+		}
+		for _, r := range resolvers {
+			ips, err := r.LookupIPAddr(ctx, host)
+			if err == nil && len(ips) > 0 {
+				return parts[1] + net.JoinHostPort(ips[0].String(), port)
+			}
+		}
+		return line // ни один резолвер не ответил — упадёт дальше с внятной ошибкой
+	}), nil
+}
