@@ -1,5 +1,8 @@
 package ru.larp.desktop
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -10,13 +13,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,7 +41,6 @@ import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.launch
 import java.awt.Desktop
 import java.nio.file.Files
-import java.nio.file.Path
 import java.nio.file.Paths
 
 private object Pal {
@@ -48,8 +54,14 @@ private object Pal {
     val Glyph = Color(0xFF12151C)
 }
 
+private enum class ToggleState { OFF, CONNECTING, ON }
+
 fun main() = application {
-    Window(onCloseRequest = ::exitApplication, title = "LARP", state = rememberWindowState(width = 420.dp, height = 640.dp)) {
+    Window(
+        onCloseRequest = ::exitApplication,
+        title = "LARP",
+        state = rememberWindowState(width = 420.dp, height = 680.dp),
+    ) {
         App()
     }
 }
@@ -57,21 +69,35 @@ fun main() = application {
 @Composable
 fun App() {
     val scope = rememberCoroutineScope()
+    val tunnel = remember { ServiceTunnel(scope) }
+
     var conf by remember { mutableStateOf<String?>(null) }
     var registerError by remember { mutableStateOf<String?>(null) }
     var dnsIndex by remember { mutableStateOf(0) }
     var exportedPath by remember { mutableStateOf<String?>(null) }
-    val scroll = rememberScrollState()
+
+    val status by tunnel.status.collectAsState()
+    val stats by tunnel.stats.collectAsState()
 
     LaunchedEffect(Unit) {
         dnsIndex = Store.loadProp("dns_index")?.toIntOrNull() ?: 0
         conf = Store.loadConf()
     }
 
-    val dnsServers = when (val id = Store.loadProp("dns")) {
-        null -> WarpDns.DEFAULT_SERVERS
-        WarpDns.CUSTOM_ID -> WarpDns.parseServers(Store.loadProp("dns_custom")) ?: WarpDns.DEFAULT_SERVERS
-        else -> WarpDns.PRESETS.firstOrNull { it.id == id }?.servers ?: WarpDns.DEFAULT_SERVERS
+    fun effectiveConf(): String? {
+        val base = conf ?: return null
+        val servers = when (val id = Store.loadProp("dns")) {
+            null -> WarpDns.DEFAULT_SERVERS
+            WarpDns.CUSTOM_ID -> WarpDns.parseServers(Store.loadProp("dns_custom")) ?: WarpDns.DEFAULT_SERVERS
+            else -> WarpDns.PRESETS.firstOrNull { it.id == id }?.servers ?: WarpDns.DEFAULT_SERVERS
+        }
+        return WarpDns.applyDns(base, servers)
+    }
+
+    val toggle = when (status) {
+        is TunnelStatus.Up -> ToggleState.ON
+        is TunnelStatus.Connecting -> ToggleState.CONNECTING
+        else -> ToggleState.OFF
     }
 
     Column(
@@ -79,7 +105,7 @@ fun App() {
             .fillMaxSize()
             .background(Pal.Bg)
             .padding(20.dp)
-            .verticalScroll(scroll),
+            .verticalScroll(rememberScrollState()),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("LARP", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pal.TextPrimary)
@@ -87,7 +113,52 @@ fun App() {
             Text("desktop", fontSize = 13.sp, color = Pal.TextTertiary)
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(40.dp))
+
+        BigToggle(
+            state = toggle,
+            enabled = conf != null,
+            onClick = {
+                val text = effectiveConf() ?: return@BigToggle
+                when (toggle) {
+                    ToggleState.ON -> tunnel.disconnect()
+                    else -> tunnel.connect(text)
+                }
+            },
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        val statusLabel = when (toggle) {
+            ToggleState.ON -> "Подключено"
+            ToggleState.CONNECTING -> "Подключаю…"
+            ToggleState.OFF -> "Отключено"
+        }
+        Text(
+            statusLabel,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (toggle == ToggleState.ON) Pal.Accent else Pal.TextSecondary,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+
+        val failed = status as? TunnelStatus.Failed
+        if (failed != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(failed.error, fontSize = 12.sp, color = Pal.Error, modifier = Modifier.fillMaxWidth())
+        }
+
+        if (toggle == ToggleState.ON) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "↓ ${formatBytes(stats.rxBytes)}   ↑ ${formatBytes(stats.txBytes)}",
+                fontSize = 14.sp,
+                color = Pal.TextSecondary,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
+
+        Spacer(Modifier.height(24.dp))
 
         // --- Профиль WARP ---
         Card {
@@ -131,11 +202,6 @@ fun App() {
                 WarpDns.PRESETS.forEach { add(it.title) }
                 add("Свой список")
             }
-            val ids = buildList {
-                add(null)
-                WarpDns.PRESETS.forEach { add(it.id) }
-                add(WarpDns.CUSTOM_ID)
-            }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     options[dnsIndex.coerceIn(options.indices)],
@@ -153,47 +219,35 @@ fun App() {
                     Store.saveProp("dns_index", dnsIndex.toString())
                 }
             }
+            Text(
+                "Применится при следующем включении VPN",
+                fontSize = 11.sp,
+                color = Pal.TextTertiary,
+            )
         }
 
         Spacer(Modifier.height(12.dp))
 
-        // --- Экспорт конфига для официального клиента ---
+        // --- Экспорт конфига ---
         Card {
-            Text("Подключение", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Pal.Accent)
+            Text("Экспорт конфига", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Pal.Accent)
             Spacer(Modifier.height(8.dp))
-            Text(
-                "Туннель на Windows поднимает официальный клиент AmneziaWG. Экспортируй конфиг и импортируй его в клиент один раз.",
-                fontSize = 13.sp, color = Pal.TextSecondary, lineHeight = 18.sp,
-            )
-            Spacer(Modifier.height(10.dp))
             AccentButton(
-                label = if (conf != null) "Экспортировать конфиг на рабочий стол" else "Сначала создай профиль",
+                label = if (conf != null) "Сохранить на рабочий стол" else "Сначала создай профиль",
                 enabled = conf != null,
             ) {
-                val text = WarpDns.applyDns(conf ?: return@AccentButton, dnsServers)
+                val text = effectiveConf() ?: return@AccentButton
                 val desktop = Paths.get(System.getProperty("user.home"), "Desktop")
                 Files.createDirectories(desktop)
-                val target: Path = desktop.resolve("LARP-warp.conf")
+                val target = desktop.resolve("LARP-warp.conf")
                 Files.writeString(target, text)
                 exportedPath = target.toString()
-                runCatching {
-                    Desktop.getDesktop().open(target.parent.toFile())
-                }
+                runCatching { Desktop.getDesktop().open(target.parent.toFile()) }
             }
             exportedPath?.let {
                 Spacer(Modifier.height(8.dp))
                 Text("Сохранено: $it", fontSize = 12.sp, color = Pal.TextSecondary)
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Как подключиться:\n" +
-                    "1. Установи AmneziaWG для Windows: amnezia.org → Downloads.\n" +
-                    "2. В клиенте: Import tunnel(s) from file → LARP-warp.conf.\n" +
-                    "3. Connect. Готово — тот же обход, что на телефоне.",
-                fontSize = 12.sp,
-                color = Pal.TextTertiary,
-                lineHeight = 17.sp,
-            )
         }
     }
 }
@@ -234,4 +288,47 @@ private fun CycleArrow(glyph: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     )
+}
+
+@Composable
+private fun BigToggle(state: ToggleState, enabled: Boolean, onClick: () -> Unit) {
+    val on = state == ToggleState.ON
+    val track by animateColorAsState(
+        targetValue = when {
+            on -> Pal.Accent
+            state == ToggleState.CONNECTING -> Pal.CardSelectedFallback()
+            else -> Color(0xFF1C202A)
+        },
+        animationSpec = tween(200),
+        label = "track",
+    )
+    val knob by animateDpAsState(
+        targetValue = if (on) 116.dp else 6.dp,
+        animationSpec = tween(200),
+        label = "knob",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(width = 220.dp, height = 110.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .background(track, RoundedCornerShape(55.dp))
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = knob)
+                .size(98.dp)
+                .background(if (on) Pal.Bg else Color.White, CircleShape),
+        )
+    }
+}
+
+private fun Pal.CardSelectedFallback(): Color = Color(0xFF2E3542)
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1 shl 20 -> "%.1f МБ".format(bytes / 1048576.0)
+    bytes >= 1 shl 10 -> "%.1f КБ".format(bytes / 1024.0)
+    else -> "$bytes Б"
 }

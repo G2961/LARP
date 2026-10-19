@@ -1,13 +1,4 @@
-# build outputs
-.gradle/
-build/
 app/build/
-
-# binaries
+.gradle/
 *.exe
-wintun.dll
-smoke.conf
-
-# ide
-.idea/
-*.iml
+*.dll
