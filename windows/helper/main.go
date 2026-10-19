@@ -24,6 +24,7 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -48,9 +49,28 @@ func main() {
 	confFile := flag.String("confFile", "", "путь к AWG-конфигу")
 	tunnelName := flag.String("name", "LARP", "имя туннеля (= имя службы SCM)")
 	statsPath := flag.String("stats", "", "файл для статистики (rx/tx/handshake/endpoint)")
+	logPath := flag.String("log", "", "файл для лога (stderr движка и хелпера)")
 	flag.Parse()
 	if *confFile == "" {
 		log.Fatal("-confFile обязателен")
+	}
+
+	// Перенаправляем stderr процесса в файл ДО загрузки DLL: у DLL свой
+	// Go-рантайм, который захватывает fd 2 при загрузке — весь его log
+	// (в т.ч. ошибки svc.Run) попадёт в этот файл.
+	if *logPath != "" {
+		if h, err := syscall.CreateFile(
+			syscall.StringToUTF16Ptr(*logPath),
+			syscall.GENERIC_WRITE,
+			syscall.FILE_SHARE_READ,
+			nil,
+			syscall.OPEN_ALWAYS,
+			syscall.FILE_ATTRIBUTE_NORMAL,
+			0,
+		); err == nil {
+			_ = windows.SetStdHandle(windows.STD_ERROR_HANDLE, windows.Handle(h))
+			log.SetOutput(os.NewFile(uintptr(h), "engine-stderr"))
+		}
 	}
 
 	isService, err := svc.IsWindowsService()

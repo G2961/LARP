@@ -67,6 +67,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                 val assets = resolveAssets()
                     ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
 
+                val helperLog = Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "larp-helper.log")
+                runCatching { Files.deleteIfExists(helperLog) }
+
                 fun q(s: Any): String = s.toString().replace("'", "''")
                 val inner = buildString {
                     append("sc.exe stop LARP >NUL 2>&1; sc.exe delete LARP >NUL 2>&1; ")
@@ -78,7 +81,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                     append("New-Service -Name LARP -BinaryPathName '")
                         .append('"').append(q(binDir.resolve("larp-helper.exe")))
                         .append("\" -confFile \"").append(q(confPath))
-                        .append("\" -name LARP -stats \"").append(q(statsPath)).append("\"' ")
+                        .append("\" -name LARP -stats \"").append(q(statsPath)).append("\" -log \"").append(q(helperLog)).append("\"' ")
                     append("-DisplayName 'LARP Tunnel' -StartupType Manual | Out-Null; ")
                     append("Start-Service LARP")
                 }
@@ -98,8 +101,13 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                     delay(500)
                 }
                 if (!running) {
-                    error("Служба LARP не перешла в Running за 30с. Проверь лог: "+
-                        binDir.resolve("..\\larp.conf"))
+                    val helperTail = runCatching {
+                        Files.readAllLines(helperLog).takeLast(8).joinToString("\n")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    error(
+                        "Служба LARP не перешла в Running за 30с."
+                            + (helperTail?.let { " Лог: $it" } ?: ""),
+                    )
                 }
                 busy.set(false)
                 _status.value = TunnelStatus.Up
