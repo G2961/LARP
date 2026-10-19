@@ -34,8 +34,11 @@ data class EngineStats(
 
 /**
  * Контроллер движка larp-engine.exe: запуск с повышением прав (UAC через
- * PowerShell), ожидание TCP-API, статистика через UAPI "get=1", остановка
- * через "quit=1" с эскалацией до Stop-Process, если движок завис.
+ * PowerShell + EncodedCommand), ожидание TCP-API, статистика через UAPI
+ * "get=1", остановка через "quit=1" с эскалацией до Stop-Process.
+ *
+ * Важно: повышенная оболочка живёт, пока работает движок, — на её выводе
+ * нельзя блокироваться, успех определяем по появлению TCP-API.
  */
 class EngineController(private val scope: CoroutineScope) {
 
@@ -65,8 +68,7 @@ class EngineController(private val scope: CoroutineScope) {
 
                 // UAC-элевация: команда движка уходит через -EncodedCommand
                 // (base64 UTF-16LE) — вложенные кавычки не ломаются. Редирект
-                // вывода в лог делает сама повышенная оболочка (*>), потому что
-                // Start-Process с -Verb не совместим с -RedirectStandardError.
+                // вывода в лог делает сама повышенная оболочка (*>).
                 fun q(s: Any): String = s.toString().replace("'", "''")
                 val inner = "& '${q(exe)}' -conf '${q(Store.confPath)}' -name LARP -api $apiAddr *> '${q(logPath)}'"
                 val encoded = Base64.getEncoder().encodeToString(inner.toByteArray(Charsets.UTF_16LE))
@@ -76,19 +78,24 @@ class EngineController(private val scope: CoroutineScope) {
                     "powershell", "-NoProfile", "-Command",
                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps,
                 ).redirectErrorStream(true).start()
-                val shellOut = shell.inputStream.bufferedReader().readText()
-                if (shell.waitFor() != 0) {
-                    error("UAC отклонён или PowerShell недоступен. $shellOut")
-                }
 
-                val deadline = System.currentTimeMillis() + 20_000
+                // Ждём появления TCP-API. Если оболочка умерла раньше — движок
+                // упал (или UAC отклонили): забираем её вывод для диагностики.
                 var apiUp = false
+                var shellDied = false
+                var shellOutput = ""
+                val deadline = System.currentTimeMillis() + 20_000
                 while (System.currentTimeMillis() < deadline) {
                     if (apiRequest("get=1\n\n") != null) {
                         apiUp = true
                         break
                     }
-                    delay(300)
+                    if (!shell.isAlive) {
+                        shellDied = true
+                        shellOutput = shell.inputStream.bufferedReader().readText()
+                        break
+                    }
+                    delay(250)
                     if (_status.value !is TunnelStatus.Connecting) return@launch
                 }
                 if (!apiUp && _status.value is TunnelStatus.Connecting) {
@@ -96,8 +103,11 @@ class EngineController(private val scope: CoroutineScope) {
                         Files.readAllLines(logPath).takeLast(8).joinToString("\n")
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                     error(
-                        "Движок не поднялся за 20с."
-                            + (logTail?.let { " Лог: $it" } ?: " Лог движка пуст — проверь wintun.dll рядом с larp-engine.exe."),
+                        buildString {
+                            append(if (shellDied) "Движок завершился с ошибкой." else "Движок не поднялся за 20с.")
+                            shellOutput.takeIf { it.isNotBlank() }?.let { append(" Вывод: ").append(it.take(400)) }
+                            logTail?.let { append(" Лог: ").append(it) }
+                        },
                     )
                 }
 
@@ -117,8 +127,10 @@ class EngineController(private val scope: CoroutineScope) {
             // Если движок не ответил (завис) — добиваем процессом с повышением.
             delay(500)
             if (apiRequest("get=1\n\n") != null) {
-                val ps = "Start-Process powershell -Verb RunAs -WindowStyle Hidden " +
-                    "-ArgumentList '-NoProfile','-Command','Stop-Process -Name larp-engine -Force'"
+                val stop = "Stop-Process -Name larp-engine -Force -ErrorAction SilentlyContinue"
+                val encoded = Base64.getEncoder().encodeToString(stop.toByteArray(Charsets.UTF_16LE))
+                val ps = "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList " +
+                    "'-NoProfile','-EncodedCommand','$encoded'"
                 runCatching {
                     ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
                         .redirectErrorStream(true)
@@ -132,13 +144,28 @@ class EngineController(private val scope: CoroutineScope) {
         }
     }
 
+    /** Синхронная остановка при закрытии окна приложения. */
+    fun shutdownSync() {
+        runCatching { apiRequest("quit=1\n\n") }
+    }
+
     private fun startStatsPoll() {
         stopStatsPoll()
         pollJob = scope.launch(Dispatchers.IO) {
+            var failures = 0
             while (isActive && _status.value is TunnelStatus.Up) {
                 val dump = apiRequest("get=1\n\n")
                 if (dump != null) {
+                    failures = 0
                     _stats.value = parseDump(dump)
+                } else {
+                    failures++
+                    if (failures >= 5) {
+                        stopStatsPoll()
+                        _status.value = TunnelStatus.Failed("Движок перестал отвечать — туннель отключён.")
+                        _stats.value = EngineStats()
+                        return@launch
+                    }
                 }
                 delay(1_000)
             }

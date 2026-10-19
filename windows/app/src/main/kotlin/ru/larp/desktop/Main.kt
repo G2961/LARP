@@ -56,7 +56,10 @@ enum class ToggleState { OFF, CONNECTING, ON }
 
 fun main() = application {
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            engineRef?.shutdownSync() // закрытие окна гасит туннель
+            exitApplication()
+        },
         title = "LARP",
         state = rememberWindowState(width = 400.dp, height = 660.dp),
     ) {
@@ -64,10 +67,14 @@ fun main() = application {
     }
 }
 
+/** Ссылка на контроллер для закрытия окна (см. main). */
+private var engineRef: EngineController? = null
+
 @Composable
 fun App() {
     val scope = rememberCoroutineScope()
     val controller = remember { EngineController(scope) }
+    engineRef = controller
 
     var conf by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
