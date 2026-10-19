@@ -152,18 +152,33 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     private val binDir: Path =
         Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "bin")
 
-    /** Папка с бинарниками туннеля рядом с приложением. */
+    /** Папка с бинарниками туннеля: рядом с exe приложения или его родителем. */
     private fun resolveAssets(): Path? {
         val candidates = buildList {
-            System.getProperty("jpackage.app-dir")?.let { add(Paths.get(it, "tunnel")) }
+            System.getenv("LARP_TUNNEL")?.let { add(Paths.get(it)) }
+            System.getProperty("jpackage.app-dir")?.let { dir ->
+                val d = Paths.get(dir)
+                add(d.resolve("tunnel"))
+                d.parent?.let { add(it.resolve("tunnel")) }
+            }
+            ProcessHandle.current().info().command().ifPresent { cmd ->
+                val dir = Paths.get(cmd).toAbsolutePath().parent
+                add(dir.resolve("tunnel"))
+                dir.parent?.let { add(it.resolve("tunnel")) }
+            }
             add(Paths.get("tunnel").toAbsolutePath())
-            add(Paths.get("..", "tunnel").toAbsolutePath())
+            add(Paths.get("..").toAbsolutePath().resolve("tunnel"))
+            add(Paths.get("..", "..").toAbsolutePath().resolve("tunnel"))
         }
-        return candidates.firstOrNull { dir ->
+        val found = candidates.firstOrNull { dir ->
             Files.isRegularFile(dir.resolve("larp-helper.exe")) &&
                 Files.isRegularFile(dir.resolve("tunnel.dll")) &&
                 Files.isRegularFile(dir.resolve("wintun.dll"))
         }
+        if (found == null) {
+            println("LARP: файлы туннеля не найдены, проверял: ${candidates.joinToString(", ")}")
+        }
+        return found
     }
 
     /** Запуск команды с повышением прав; вывод — stdout+stderr процесса. */
