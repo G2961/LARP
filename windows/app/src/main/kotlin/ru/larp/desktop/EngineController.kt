@@ -165,11 +165,16 @@ class EngineController(private val scope: CoroutineScope) {
         return EngineStats(rx, tx, handshake, endpoint)
     }
 
-    /** Где искать движок: env, %APPDATA%, соседняя папка, папка разработки. */
+    /** Где искать движок: env, %APPDATA%, рядом с собственным exe, папка разработки. */
     private fun resolveEngine(): Path? {
         val candidates = buildList {
             System.getenv("LARP_ENGINE")?.let { add(Paths.get(it)) }
             System.getenv("APPDATA")?.let { add(Paths.get(it, "LARP", "engine", "larp-engine.exe")) }
+            ProcessHandle.current().info().command().ifPresent { cmd ->
+                val dir = Paths.get(cmd).toAbsolutePath().parent
+                add(dir.resolve("engine").resolve("larp-engine.exe"))
+                dir.parent?.let { add(it.resolve("engine").resolve("larp-engine.exe")) }
+            }
             System.getProperty("jpackage.app-dir")?.let { add(Paths.get(it, "engine", "larp-engine.exe")) }
             add(Paths.get("..", "engine", "larp-engine.exe").toAbsolutePath().normalize())
             add(Paths.get("engine", "larp-engine.exe").toAbsolutePath().normalize())
