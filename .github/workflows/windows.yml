@@ -46,6 +46,36 @@ jobs:
         working-directory: windows/helper
         run: go build -o larp-helper.exe .
 
+      - name: Checkout AmneziaWG source
+        uses: actions/checkout@v4
+        with:
+          repository: amnezia-vpn/amneziawg-windows
+          ref: v3.0.2
+          path: awg-src
+
+      - name: Build engine (tunnel.dll + wintun.dll)
+        shell: pwsh
+        working-directory: awg-src
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path ..\windows\engine-assets | Out-Null
+          curl.exe -fLo ..\llvm-mingw.zip https://download.wireguard.com/windows-toolchain/distfiles/llvm-mingw-20201020-msvcrt-x86_64.zip
+          Expand-Archive ..\llvm-mingw.zip -DestinationPath ..\toolchain -Force
+          $gcc = (Get-ChildItem -Path ..\toolchain -Recurse -Filter x86_64-w64-mingw32-gcc.exe | Select-Object -First 1).FullName
+          if (-not $gcc) { throw "llvm-mingw gcc not found" }
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '1'
+          $env:CC = $gcc
+          $env:CGO_CFLAGS = '-O3 -Wall -Wno-unused-function -Wno-switch -std=gnu11 -DWINVER=0x0601'
+          $env:CGO_LDFLAGS = '-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va'
+          go build -buildmode c-shared -ldflags="-w -s" -trimpath -v -o ..\windows\engine-assets\tunnel.dll .
+          Remove-Item ..\windows\engine-assets\tunnel.h -ErrorAction SilentlyContinue
+          curl.exe -fLo ..\wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          Expand-Archive ..\wintun.zip -DestinationPath ..\wintun -Force
+          Copy-Item ..\wintun\bin\amd64\wintun.dll ..\windows\engine-assets\wintun.dll -Force
+          Get-ChildItem ..\windows\engine-assets
+
       - name: Build app package (jpackage)
         working-directory: windows
         run: .\gradlew.bat :app:createDistributable --console=plain --no-daemon
