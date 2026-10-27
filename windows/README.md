@@ -22,6 +22,7 @@
   - Пресеты: Нейтральный (Cloudflare + Google), Comss.one, GeoHide, AstraCat, а также свой список DNS.
 - **Настоящий VPN-туннель на Windows**:
   - Управление через службу Windows поверх официального `tunnel.dll` (AmneziaWG for Windows) и `wintun.dll`.
+  - Helper сам добавляет host-маршрут к endpoint через физический интерфейс до старта `tunnel.dll` и удаляет его при остановке — обход отсутствия `monitorDefaultRoutes` в embeddable-сборке AmneziaWG.
 
 ## Сборка и запуск
 

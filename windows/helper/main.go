@@ -106,17 +106,25 @@ func main() {
 	}
 	log.Printf("конфиг %s прочитан (%d байт), поднимаю туннель %q через tunnel.dll", *confFile, len(raw), *tunnelName)
 
+	guard := newRouteGuard()
+	guard.ensureConfig(raw)
+	defer guard.removeAll()
+
 	if *statsPath != "" {
-		go pollStats(*statsPath, *tunnelName)
+		go pollStats(*statsPath, *tunnelName, guard)
 	}
 
 	conf16, err := syscall.UTF16PtrFromString(string(raw))
 	if err != nil {
-		log.Fatalf("конфиг: %v", err)
+		log.Printf("конфиг: %v", err)
+		guard.removeAll()
+		os.Exit(1)
 	}
 	name16, err := syscall.UTF16PtrFromString(*tunnelName)
 	if err != nil {
-		log.Fatalf("имя туннеля: %v", err)
+		log.Printf("имя туннеля: %v", err)
+		guard.removeAll()
+		os.Exit(1)
 	}
 
 	// Блокирующий вызов: DLL внутри делает svc.Run, репортит Running после
@@ -126,7 +134,9 @@ func main() {
 		uintptr(unsafe.Pointer(name16)),
 	)
 	if r1 == 0 {
-		log.Fatalf("tunnel.dll сообщила об ошибке запуска/остановки туннеля (lastError=%v)", callErr)
+		log.Printf("tunnel.dll сообщила об ошибке запуска/остановки туннеля (lastError=%v)", callErr)
+		guard.removeAll()
+		os.Exit(1)
 	}
 	log.Printf("туннель %q остановлен штатно", *tunnelName)
 }
@@ -178,13 +188,16 @@ func (probeHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan
 }
 
 // pollStats раз в секунду опрашивает UAPI-пайп движка и пишет дамп в файл атомарно.
-func pollStats(statsPath, tunnelName string) {
+func pollStats(statsPath, tunnelName string, guard *routeGuard) {
 	time.Sleep(2 * time.Second)
 	pipe := `\\.\pipe\ProtectedPrefix\Administrators\AmneziaWG\` + tunnelName
 	tmpPath := statsPath + ".tmp"
 	for {
 		if dump := getDump(pipe); dump != "" {
 			rx, tx, handshake, endpoint := parseDump(dump)
+			if endpoint != "—" {
+				guard.ensureEndpoint(endpoint)
+			}
 			content := fmt.Sprintf("%d\n%d\n%d\n%s\n", rx, tx, handshake, endpoint)
 			if err := os.WriteFile(tmpPath, []byte(content), 0o644); err == nil {
 				_ = os.Rename(tmpPath, statsPath)

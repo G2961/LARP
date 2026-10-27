@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0" || exit /b 1
 
 echo [1/3] helper...
-pushd helper && go build -o larp-helper.exe . && popd || exit /b 1
+pushd helper && go mod tidy && go build -o larp-helper.exe . && popd || exit /b 1
 
 echo [2/3] app package...
 cmd /c "gradlew.bat :app:createDistributable --console=plain" || exit /b 1

@@ -31,6 +31,10 @@ jobs:
         with:
           go-version: 'stable'
 
+      - name: Resolve helper modules
+        working-directory: windows/helper
+        run: go mod tidy
+
       - name: Build helper (larp-helper.exe)
         working-directory: windows/helper
         run: go build -o larp-helper.exe .
