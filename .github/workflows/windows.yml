@@ -73,7 +73,10 @@ jobs:
           Remove-Item ..\windows\engine-assets\tunnel.h -ErrorAction SilentlyContinue
           curl.exe -fLo ..\wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           Expand-Archive ..\wintun.zip -DestinationPath ..\wintun -Force
-          Copy-Item ..\wintun\bin\amd64\wintun.dll ..\windows\engine-assets\wintun.dll -Force
+          $wintun = Get-ChildItem -Path ..\wintun -Recurse -Filter wintun.dll |
+            Where-Object { $_.FullName -like '*\amd64\*' } | Select-Object -First 1
+          if (-not $wintun) { throw "wintun.dll (amd64) not found" }
+          Copy-Item $wintun.FullName ..\windows\engine-assets\wintun.dll -Force
           Get-ChildItem ..\windows\engine-assets
 
       - name: Build app package (jpackage)
