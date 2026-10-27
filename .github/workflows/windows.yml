@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: amnezia-vpn/amneziawg-windows
-          ref: v3.0.2
+          ref: v3.1.20260814
           path: awg-src
 
       - name: Build engine (tunnel.dll + wintun.dll)

@@ -1,4 +1,4 @@
-github.com/amnezia-vpn/amneziawg-windows/v3 v3.0.2 h1:/neYEeeBPxwYXSsL4e++kkmAd7lAWjQo3rwyRSF5Y0s=
-github.com/amnezia-vpn/amneziawg-windows/v3 v3.0.2/go.mod h1:RIMjLwBZJ97DAPzSdLudKwV/R7J0+WjjI02B79U05rU=
+github.com/amnezia-vpn/amneziawg-windows/v3 v3.1.20260814 h1:R5J1awr5at7/4kHFPZaN0zeLKW1/zR/E37lhMgnsyD0=
+github.com/amnezia-vpn/amneziawg-windows/v3 v3.1.20260814/go.mod h1:ocoNVSEDXeB043g3sX+pBxG2CB+LN0WZdw9FGrQK5H4=
 golang.org/x/sys v0.49.0 h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=
 golang.org/x/sys v0.49.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
