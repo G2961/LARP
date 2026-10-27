@@ -3,6 +3,7 @@ package ru.larp.desktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +70,8 @@ class LarpViewModel(
 
     private var scanJob: Job? = null
     private var watchdogJob: Job? = null
-    private var candidateFallbackIndex = 0
+    private var connectJob: Job? = null
+    @Volatile private var currentEndpoint: String? = null
     private var currentRole: String = Roles.random()
 
     init {
@@ -137,7 +139,11 @@ class LarpViewModel(
         if (current == ToggleState.ON || current == ToggleState.CONNECTING || current == ToggleState.CHECKING) {
             _toggleState.value = ToggleState.OFF
             watchdogJob?.cancel()
-            serviceTunnel.disconnect()
+            scope.launch {
+                // сначала гасим идущую попытку подключения, иначе disconnect() упрётся в busy
+                connectJob?.cancelAndJoin()
+                serviceTunnel.disconnect()
+            }
         } else {
             startConnection()
         }
@@ -176,14 +182,11 @@ class LarpViewModel(
                         continue
                     }
 
-                    // Дата-канал не отвечает — перебираем кандидатов для WARP
+                    // Дата-канал не отвечает — переподключаемся, пропуская текущий эндпоинт
                     val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
                     if (active?.source == WarpRegistrar.AUTO_SOURCE) {
-                        val candidates = WarpEndpoints.CANDIDATES
-                        candidateFallbackIndex = (candidateFallbackIndex + 1) % candidates.size
-                        val nextEp = candidates[candidateFallbackIndex].endpoint
-                        _errorMessage.value = "Узел $nextEp: переключение на живой дата-канал..."
-                        selectWarpEndpoint(nextEp)
+                        _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
+                        startConnection(skipEndpoint = currentEndpoint)
                         break
                     }
                 }
@@ -191,11 +194,13 @@ class LarpViewModel(
         }
     }
 
-    private fun startConnection() {
-        scope.launch {
+    private fun startConnection(skipEndpoint: String? = null) {
+        watchdogJob?.cancel()
+        connectJob?.cancel()
+        connectJob = scope.launch {
             _toggleState.value = ToggleState.CHECKING
             _importStatus.value = null
-            _errorMessage.value = null
+            if (skipEndpoint == null) _errorMessage.value = null
             currentRole = Roles.random()
 
             // Проверяем / создаем активный профиль
@@ -209,28 +214,43 @@ class LarpViewModel(
                 return@launch
             }
 
-            delay(350) // Имитация проверки соединения как в larp.html
-            _toggleState.value = ToggleState.CONNECTING
+            val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
+            val baseText = active.text
 
-            // Вычисляем итоговый конфиг с учетом выбранного эндпоинта и DNS
-            var effectiveConf = active.text
-            if (active.source == WarpRegistrar.AUTO_SOURCE) {
-                val chosenEp = warpEndpoint.value
-                if (!chosenEp.isNullOrBlank()) {
-                    effectiveConf = WarpEndpoints.applyEndpoint(effectiveConf, chosenEp)
-                }
-
-                val chosenDns = warpDns.value
-                val servers = when (chosenDns) {
+            fun buildConf(endpoint: String?): String {
+                var conf = baseText
+                if (!isAuto) return conf
+                if (!endpoint.isNullOrBlank()) conf = WarpEndpoints.applyEndpoint(conf, endpoint)
+                val servers = when (val chosenDns = warpDns.value) {
                     null -> WarpDns.DEFAULT_SERVERS
                     WarpDns.CUSTOM_ID -> WarpDns.parseServers(warpDnsCustom.value) ?: WarpDns.DEFAULT_SERVERS
                     else -> WarpDns.PRESETS.firstOrNull { it.id == chosenDns }?.servers ?: WarpDns.DEFAULT_SERVERS
                 }
-                effectiveConf = WarpDns.applyDns(effectiveConf, servers)
+                return WarpDns.applyDns(conf, servers)
             }
 
+            val chosen = warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT
+            val endpoints: List<String?> =
+                if (isAuto) WarpEndpoints.attemptOrder(chosen, skipEndpoint) else listOf(null)
+            val attempts = endpoints.map { ServiceTunnel.ConnectAttempt(it, buildConf(it)) }
+
+            // Сразу CONNECTING: «Подключено» появится только после реального handshake
+            _toggleState.value = ToggleState.CONNECTING
             _connectAttempt.value = _connectAttempt.value + 1
-            serviceTunnel.connect(effectiveConf)
+
+            val winner = serviceTunnel.connectWithFallback(attempts, handshakeTimeoutMs = 7_000) { index, attempt ->
+                if (index > 0 && attempt.endpoint != null) {
+                    _errorMessage.value = "Нет ответа, пробую ${attempt.endpoint}..."
+                }
+            }
+            if (winner != null) {
+                currentEndpoint = winner.endpoint
+                _errorMessage.value = null
+                // Запоминаем ТОЛЬКО рабочий эндпоинт (неудачные попытки не сохраняем)
+                if (isAuto && winner.endpoint != null && winner.endpoint != chosen) {
+                    runCatching { profileStore.setWarpEndpoint(winner.endpoint) }
+                }
+            }
         }
     }
 
@@ -238,9 +258,7 @@ class LarpViewModel(
         scope.launch {
             profileStore.setActiveId(id)
             if (_toggleState.value == ToggleState.ON) {
-                // Переподключение с новым профилем
-                serviceTunnel.disconnect()
-                delay(300)
+                // Переподключение с новым профилем (служба сама перезапускается)
                 startConnection()
             }
         }
@@ -267,8 +285,6 @@ class LarpViewModel(
             profileStore.setWarpEndpoint(endpoint)
             val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
             if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
-                serviceTunnel.disconnect()
-                delay(300)
                 startConnection()
             }
         }
@@ -279,8 +295,6 @@ class LarpViewModel(
             profileStore.setWarpDns(id)
             val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
             if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
-                serviceTunnel.disconnect()
-                delay(300)
                 startConnection()
             }
         }
@@ -290,8 +304,6 @@ class LarpViewModel(
         scope.launch {
             profileStore.setWarpDnsCustom(servers)
             if (warpDns.value == WarpDns.CUSTOM_ID && _toggleState.value == ToggleState.ON) {
-                serviceTunnel.disconnect()
-                delay(300)
                 startConnection()
             }
         }

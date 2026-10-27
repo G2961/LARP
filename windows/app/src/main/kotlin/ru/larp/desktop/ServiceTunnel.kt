@@ -73,103 +73,162 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         startPoll()
     }
 
-    fun connect(confText: String) {
-        if (!busy.compareAndSet(false, true)) return
+    /** Одна попытка подключения: свой эндпоинт (для логов/UI) и готовый конфиг. */
+    data class ConnectAttempt(val endpoint: String?, val conf: String)
+
+    /**
+     * Запускает службу и ждёт РЕАЛЬНЫЙ handshake. «Up» выставляется только после
+     * него; если за [handshakeTimeoutMs] ответа нет, служба перезапускается со
+     * следующим конфигом (install-скрипт сам делает stop перед start, отдельный
+     * disconnect не нужен). Возвращает удачную попытку или null (статус Failed).
+     */
+    suspend fun connectWithFallback(
+        attempts: List<ConnectAttempt>,
+        handshakeTimeoutMs: Long = 7_000,
+        onAttempt: (Int, ConnectAttempt) -> Unit = { _, _ -> },
+    ): ConnectAttempt? = withContext(Dispatchers.IO) {
+        if (!busy.compareAndSet(false, true)) return@withContext null
         _status.value = TunnelStatus.Connecting
-        scope.launch(Dispatchers.IO) {
-            try {
-                val conflicts = findConflictingTunnels()
-                if (conflicts.isNotEmpty()) {
-                    error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
-                }
-
-                Files.createDirectories(programData)
-                Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
-
-                val assets = resolveAssets()
-                    ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
-
-                // install.ps1: идемпотентная установка и запуск службы.
-                // binPath регистрируем БЕЗ кавычек — в C:\ProgramData\LARP нет
-                // пробелов, а экранированные кавычки в ImagePath раньше
-                // ломали регистрацию (событие 7024, ошибка 2).
-                // binPath обновляем ВСЕГДА: раньше служба создавалась один раз
-                // и навсегда оставалась со старыми флагами/путями.
-                fun q(s: Any): String = s.toString().replace("'", "''")
-                val script = buildString {
-                    append("\$ErrorActionPreference = 'Continue'\n")
-                    append("Start-Transcript -Path '").append(q(installLog)).append("' -Force | Out-Null\n")
-                    append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null\n")
-                    append("sc.exe stop LARP | Out-Null\n")
-                    append("for (\$i = 0; \$i -lt 40; \$i++) {\n")
-                    append("  \$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
-                    append("  if (-not \$svc -or \$svc.Status -eq 'Stopped') { break }\n")
-                    append("  Start-Sleep -Milliseconds 250\n")
-                    append("}\n")
-                    append("\$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
-                    append("if (\$svc -and \$svc.Status -ne 'Stopped') { Stop-Transcript; exit 1 }\n")
-                    for (f in listOf("larp-helper.exe", "tunnel.dll", "wintun.dll")) {
-                        append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
-                            .append(q(binDir)).append("\\").append(f).append("' -Force\n")
-                    }
-                    append("if (-not ((Test-Path '").append(q(binDir.resolve("larp-helper.exe")))
-                        .append("') -and (Test-Path '").append(q(binDir.resolve("tunnel.dll")))
-                        .append("') -and (Test-Path '").append(q(binDir.resolve("wintun.dll")))
-                        .append("'))) { Stop-Transcript; exit 1 }\n")
-                    append("\$bin = '").append(q(binDir)).append("\\larp-helper.exe -confFile ")
-                        .append(q(confPath)).append(" -name LARP -stats ")
-                        .append(q(statsPath)).append(" -log ").append(q(helperLog)).append("'\n")
-                    append("if (Get-Service LARP -ErrorAction SilentlyContinue) {\n")
-                    append("  sc.exe config LARP binPath= \$bin | Out-Null\n")
-                    append("} else {\n")
-                    append("  sc.exe create LARP binPath= \$bin DisplayName= 'LARP Tunnel' start= demand | Out-Null\n")
-                    append("}\n")
-                    append("sc.exe sidtype LARP unrestricted | Out-Null\n")
-                    append("try { Start-Service LARP -ErrorAction Stop } catch {\n")
-                    append("  if (-not (Get-Service LARP | Where-Object { \$_.Status -eq 'Running' })) {\n")
-                    append("    Stop-Transcript; exit 1\n")
-                    append("  }\n")
-                    append("}\n")
-                    append("Stop-Transcript\n")
-                    append("exit 0\n")
-                }
-                Files.writeString(installScript, script)
-
-                // Выполняем ТЕКСТ скрипта напрямую через -EncodedCommand:
-                // -File ломался о кавычки пути, а exit-коды вызванного через
-                // "& script.ps1" файла до хоста не доезжали. "exit N" на
-                // верхнем уровне -Command хост возвращает честно.
-                val output = runElevatedScript(script, 90)
-                if (output.exit != 0) {
-                    error("Установка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
-                }
-
-                var running = false
-                val deadline = System.currentTimeMillis() + 45_000
-                while (System.currentTimeMillis() < deadline) {
-                    if (queryServiceRunning()) {
-                        running = true
-                        break
-                    }
-                    delay(500)
-                }
-                if (!running) {
-                    val query = runCatching {
-                        val shell = ProcessBuilder("sc.exe", "query", "LARP").redirectErrorStream(true).start()
-                        shell.inputStream.bufferedReader().readText().also { shell.waitFor() }
-                    }.getOrDefault("")
-                    val tail = readTextTail(installLog, 15) + "\n" +
-                        readTextTail(helperLog, 15) + "\n" + query
-                    error("Служба LARP не перешла в Running за 45с. ${tail.take(1500)}")
-                }
-                busy.set(false)
-                _status.value = TunnelStatus.Up
-            } catch (t: Throwable) {
-                busy.set(false)
-                if (_status.value is TunnelStatus.Connecting) {
-                    _status.value = TunnelStatus.Failed(t.message ?: "Не удалось запустить туннель")
+        // чистим устаревшую статистику прошлой сессии
+        lastGoodStats = TunnelStats()
+        _stats.value = TunnelStats()
+        detectedColo = null
+        var winner: ConnectAttempt? = null
+        var failure: String? = null
+        try {
+            val conflicts = findConflictingTunnels()
+            if (conflicts.isNotEmpty()) {
+                error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
+            }
+            val assets = resolveAssets()
+                ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
+            for ((i, attempt) in attempts.withIndex()) {
+                onAttempt(i, attempt)
+                val sinceSec = System.currentTimeMillis() / 1000
+                startService(attempt.conf, assets)
+                if (waitHandshake(sinceSec, handshakeTimeoutMs)) {
+                    winner = attempt
+                    break
                 }
             }
+            if (winner == null) {
+                runCatching { runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nexit 0", 30) }
+                failure = "Нет ответа от узла WARP (handshake не пришёл ни на одном из портов). Возможно, UDP режется провайдером."
+            }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
+        } catch (t: Throwable) {
+            failure = t.message ?: "Не удалось запустить туннель"
+        } finally {
+            busy.set(false)
+        }
+        if (winner != null) {
+            _status.value = TunnelStatus.Up
+        } else if (failure != null) {
+            _status.value = TunnelStatus.Failed(failure)
+        }
+        winner
+    }
+
+    /** Ждёт handshake, случившийся ПОСЛЕ [sinceSec]. Сам подталкивает трафик, т.к. WG хэндшейкится лишь при первом пакете. */
+    private suspend fun waitHandshake(sinceSec: Long, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val kick = scope.launch(Dispatchers.IO) {
+            delay(800)
+            fetchColo()?.let { detectedColo = it }
+        }
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                if (!queryServiceRunning()) return false
+                val s = readStats()
+                _stats.value = s.copy(colo = detectedColo)
+                if (s.lastHandshakeSec >= sinceSec - 2) return true
+                delay(400)
+            }
+            return false
+        } finally {
+            kick.cancel()
+        }
+    }
+
+    private fun startService(confText: String, assets: Path) {
+        Files.createDirectories(programData)
+        Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
+
+
+        // install.ps1: идемпотентная установка и запуск службы.
+        // binPath регистрируем БЕЗ кавычек — в C:\ProgramData\LARP нет
+        // пробелов, а экранированные кавычки в ImagePath раньше
+        // ломали регистрацию (событие 7024, ошибка 2).
+        // binPath обновляем ВСЕГДА: раньше служба создавалась один раз
+        // и навсегда оставалась со старыми флагами/путями.
+        fun q(s: Any): String = s.toString().replace("'", "''")
+        val script = buildString {
+            append("\$ErrorActionPreference = 'Continue'\n")
+            append("Start-Transcript -Path '").append(q(installLog)).append("' -Force | Out-Null\n")
+            append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null\n")
+            append("sc.exe stop LARP | Out-Null\n")
+            append("for (\$i = 0; \$i -lt 40; \$i++) {\n")
+            append("  \$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
+            append("  if (-not \$svc -or \$svc.Status -eq 'Stopped') { break }\n")
+            append("  Start-Sleep -Milliseconds 250\n")
+            append("}\n")
+            append("Remove-Item '").append(q(statsPath)).append("' -Force -ErrorAction SilentlyContinue\n")
+            append("\$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
+            append("if (\$svc -and \$svc.Status -ne 'Stopped') { Stop-Transcript; exit 1 }\n")
+            for (f in listOf("larp-helper.exe", "tunnel.dll", "wintun.dll")) {
+                append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
+                    .append(q(binDir)).append("\\").append(f).append("' -Force\n")
+            }
+            append("if (-not ((Test-Path '").append(q(binDir.resolve("larp-helper.exe")))
+                .append("') -and (Test-Path '").append(q(binDir.resolve("tunnel.dll")))
+                .append("') -and (Test-Path '").append(q(binDir.resolve("wintun.dll")))
+                .append("'))) { Stop-Transcript; exit 1 }\n")
+            append("\$bin = '").append(q(binDir)).append("\\larp-helper.exe -confFile ")
+                .append(q(confPath)).append(" -name LARP -stats ")
+                .append(q(statsPath)).append(" -log ").append(q(helperLog)).append("'\n")
+            append("if (Get-Service LARP -ErrorAction SilentlyContinue) {\n")
+            append("  sc.exe config LARP binPath= \$bin | Out-Null\n")
+            append("} else {\n")
+            append("  sc.exe create LARP binPath= \$bin DisplayName= 'LARP Tunnel' start= demand | Out-Null\n")
+            append("}\n")
+            append("sc.exe sidtype LARP unrestricted | Out-Null\n")
+            append("try { Start-Service LARP -ErrorAction Stop } catch {\n")
+            append("  if (-not (Get-Service LARP | Where-Object { \$_.Status -eq 'Running' })) {\n")
+            append("    Stop-Transcript; exit 1\n")
+            append("  }\n")
+            append("}\n")
+            append("Stop-Transcript\n")
+            append("exit 0\n")
+        }
+        Files.writeString(installScript, script)
+
+        // Выполняем ТЕКСТ скрипта напрямую через -EncodedCommand:
+        // -File ломался о кавычки пути, а exit-коды вызванного через
+        // "& script.ps1" файла до хоста не доезжали. "exit N" на
+        // верхнем уровне -Command хост возвращает честно.
+        val output = runElevatedScript(script, 90)
+        if (output.exit != 0) {
+            error("Установка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
+        }
+
+        var running = false
+        val deadline = System.currentTimeMillis() + 45_000
+        while (System.currentTimeMillis() < deadline) {
+            if (queryServiceRunning()) {
+                running = true
+                break
+            }
+            delay(500)
+        }
+        if (!running) {
+            val query = runCatching {
+                val shell = ProcessBuilder("sc.exe", "query", "LARP").redirectErrorStream(true).start()
+                shell.inputStream.bufferedReader().readText().also { shell.waitFor() }
+            }.getOrDefault("")
+            val tail = readTextTail(installLog, 15) + "\n" +
+                readTextTail(helperLog, 15) + "\n" + query
+            error("Служба LARP не перешла в Running за 45с. ${tail.take(1500)}")
         }
     }
 
@@ -177,7 +236,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         if (!busy.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             runCatching {
-                runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nexit 0", 30)
+                runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nRemove-Item '${statsPath.toString().replace("'", "''")}' -Force -ErrorAction SilentlyContinue\nexit 0", 30)
             }
             busy.set(false)
             _status.value = TunnelStatus.Down
@@ -206,8 +265,11 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                 detectedColo = null
             }
         }
-        val s = readStats()
-        _stats.value = s.copy(colo = detectedColo)
+        val s = if (running) readStats() else {
+            lastGoodStats = TunnelStats()
+            TunnelStats()
+        }
+        if (!busy.get()) _stats.value = s.copy(colo = detectedColo)
     }
 
     private fun checkColoTrace() {
