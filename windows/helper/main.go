@@ -1,14 +1,16 @@
 // LARP helper: процесс службы Windows для туннеля LARP.
 //
 // Запускается менеджером служб (sc create LARP binPath= "...").
-// Как только процесс стартовал как служба — читает конфиг из файла,
-// загружает официальный tunnel.dll из AmneziaWG for Windows и вызывает
-// WireGuardTunnelService(конфиг-текст, имя туннеля): внутри DLL весь
-// боевой код клиента (wintun, адреса, маршруты, DNS, junk-параметры AWG,
-// обработка SERVICE_CONTROL_STOP).
+// Читает конфиг из файла, загружает официальный tunnel.dll из
+// AmneziaWG for Windows и вызывает WireGuardTunnelService(конфиг, имя):
+// внутри DLL весь боевой код клиента (wintun, адреса, маршруты, DNS,
+// junk-параметры AWG, обработка SERVICE_CONTROL_STOP).
 //
 // Дополнительно пишет статистику (rx/tx/handshake/endpoint) из UAPI-пайпа
 // движка в файл для приложения.
+//
+// Режим -probe проверяет всю цепочку (загрузка DLL, вызов экспорта,
+// диспетчер служб) БЕЗ поднятия туннеля — безопасен для сети.
 //
 // Рядом с хелпером должны лежать tunnel.dll и wintun.dll.
 package main
@@ -18,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,39 +31,27 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-var (
-	tunnelDLL                  *syscall.DLL
-	procWireGuardTunnelService *syscall.Proc
-)
-
-func init() {
-	var err error
-	tunnelDLL, err = syscall.LoadDLL("tunnel.dll")
-	if err != nil {
-		log.Fatalf("Не удалось загрузить tunnel.dll (положи рядом с %s): %v", os.Args[0], err)
-	}
-	procWireGuardTunnelService, err = tunnelDLL.FindProc("WireGuardTunnelService")
-	if err != nil {
-		log.Fatalf("В tunnel.dll нет экспорта WireGuardTunnelService: %v", err)
-	}
-}
+var procWireGuardTunnelService *syscall.Proc
 
 func main() {
-	confFile := flag.String("confFile", "", "путь к AWG-конфигу")
-	tunnelName := flag.String("name", "LARP", "имя туннеля (= имя службы SCM)")
-	statsPath := flag.String("stats", "", "файл для статистики (rx/tx/handshake/endpoint)")
-	logPath := flag.String("log", "", "файл для лога (stderr движка и хелпера)")
-	flag.Parse()
-	if *confFile == "" {
-		log.Fatal("-confFile обязателен")
+	// binPath службы регистрируем без кавычек (C:\ProgramData\LARP\... —
+	// пробелов нет), чтобы не повторять историю с битым экранированием.
+	logPath := ""
+	{
+		args := os.Args[1:]
+		for i, a := range args {
+			if (a == "-log" || a == "--log") && i+1 < len(args) {
+				logPath = args[i+1]
+			}
+		}
 	}
-
-	// Перенаправляем stderr процесса в файл ДО загрузки DLL: у DLL свой
-	// Go-рантайм, который захватывает fd 2 при загрузке — весь его log
-	// (в т.ч. ошибки svc.Run) попадёт в этот файл.
-	if *logPath != "" {
+	// Перенаправляем stderr процесса в файл как можно раньше (до
+	// flag.Parse, который тоже пишет в stderr): у службы нет консоли,
+	// без файла весь лог движка и наши ошибки пропадали бы молча —
+	// именно поэтому прошлые попытки не оставляли диагностики.
+	if logPath != "" {
 		if h, err := syscall.CreateFile(
-			syscall.StringToUTF16Ptr(*logPath),
+			syscall.StringToUTF16Ptr(logPath),
 			syscall.GENERIC_WRITE,
 			syscall.FILE_SHARE_READ,
 			nil,
@@ -69,22 +60,51 @@ func main() {
 			0,
 		); err == nil {
 			_ = windows.SetStdHandle(windows.STD_ERROR_HANDLE, windows.Handle(h))
-			log.SetOutput(os.NewFile(uintptr(h), "engine-stderr"))
+			log.SetOutput(os.NewFile(uintptr(h), "larp-log"))
 		}
+	}
+
+	probe := flag.Bool("probe", false, "проверка загрузки DLL и диспетчера служб без поднятия туннеля")
+	confFile := flag.String("confFile", "", "путь к AWG-конфигу")
+	tunnelName := flag.String("name", "LARP", "имя туннеля (= имя службы SCM)")
+	statsPath := flag.String("stats", "", "файл для статистики (rx/tx/handshake/endpoint)")
+	// значение -log уже прочитано пре-сканом выше; объявляем, чтобы
+	// flag.Parse не ругался на неизвестный флаг в binPath службы
+	_ = flag.String("log", "", "файл для лога (stderr движка и хелпера)")
+	flag.Parse()
+
+	log.Printf("старт хелпера: args=%v, exe=%s", os.Args[1:], os.Args[0])
+
+	exePath, err := os.Executable()
+	if err != nil {
+		log.Fatalf("не удалось определить путь exe: %v", err)
+	}
+	if err := loadEngine(filepath.Dir(exePath)); err != nil {
+		log.Fatalf("загрузка движка не удалась: %v", err)
+	}
+
+	if *probe {
+		runProbe(*tunnelName)
+		return
+	}
+
+	if *confFile == "" {
+		log.Fatal("-confFile обязателен")
 	}
 
 	isService, err := svc.IsWindowsService()
 	if err != nil {
-		log.Fatalf("Не удалось определить контекст службы: %v", err)
+		log.Fatalf("не удалось определить контекст службы: %v", err)
 	}
 	if !isService {
-		log.Fatal("Процесс должен запускаться менеджером служб: sc create LARP binPath= \"...larp-helper.exe -confFile ... -name ...\"")
+		log.Fatal("процесс должен запускаться менеджером служб (для ручной проверки есть -probe)")
 	}
 
 	raw, err := os.ReadFile(*confFile)
 	if err != nil {
-		log.Fatalf("Не удалось прочитать конфиг: %v", err)
+		log.Fatalf("не удалось прочитать конфиг %s: %v", *confFile, err)
 	}
+	log.Printf("конфиг %s прочитан (%d байт), поднимаю туннель %q через tunnel.dll", *confFile, len(raw), *tunnelName)
 
 	if *statsPath != "" {
 		go pollStats(*statsPath, *tunnelName)
@@ -92,33 +112,83 @@ func main() {
 
 	conf16, err := syscall.UTF16PtrFromString(string(raw))
 	if err != nil {
-		log.Fatalf("Конфиг: %v", err)
+		log.Fatalf("конфиг: %v", err)
 	}
 	name16, err := syscall.UTF16PtrFromString(*tunnelName)
 	if err != nil {
-		log.Fatalf("Имя туннеля: %v", err)
+		log.Fatalf("имя туннеля: %v", err)
 	}
 
-	// Блокирующий вызов: DLL внутри делает svc.Run и отвечает на STOP
-	// от менеджера служб (sc stop LARP) — корректно гася туннель.
+	// Блокирующий вызов: DLL внутри делает svc.Run, репортит Running после
+	// полного поднятия туннеля и отвечает на STOP от менеджера служб.
 	r1, _, callErr := procWireGuardTunnelService.Call(
 		uintptr(unsafe.Pointer(conf16)),
 		uintptr(unsafe.Pointer(name16)),
 	)
 	if r1 == 0 {
-		log.Fatalf("tunnel.dll сообщила об ошибке запуска (lastError=%v)", callErr)
+		log.Fatalf("tunnel.dll сообщила об ошибке запуска/остановки туннеля (lastError=%v)", callErr)
 	}
+	log.Printf("туннель %q остановлен штатно", *tunnelName)
 }
 
-// pollStats раз в секунду опрашивает UAPI-пайп движка и пишет дамп в файл.
+// loadEngine грузит tunnel.dll по АБСОЛЮТНОМУ пути: у службы CWD =
+// System32, относительное имя могло бы не найтись. wintun.dll движок
+// грузит через LOAD_LIBRARY_SEARCH_APPLICATION_DIR, то есть из папки exe —
+// там он и лежит.
+func loadEngine(exeDir string) error {
+	dllPath := filepath.Join(exeDir, "tunnel.dll")
+	dll, err := syscall.LoadDLL(dllPath)
+	if err != nil {
+		return fmt.Errorf("LoadDLL(%s): %w", dllPath, err)
+	}
+	proc, err := dll.FindProc("WireGuardTunnelService")
+	if err != nil {
+		return fmt.Errorf("в %s нет экспорта WireGuardTunnelService: %w", dllPath, err)
+	}
+	procWireGuardTunnelService = proc
+	log.Printf("tunnel.dll загружена: %s", dllPath)
+	return nil
+}
+
+// runProbe вызывает svc.Run с обработчиком-пустышкой: проверяет, что
+// процесс в принципе доходит до диспетчера служб (раньше SCM отваливался
+// по таймауту 7009). Туннель, маршруты и DNS не трогаются.
+// Вне SCM svc.Run мгновенно вернёт ошибку подключения — это тоже успех:
+// значит цепочка DLL→экспорт→диспетчер жива.
+func runProbe(svcName string) {
+	err := svc.Run(svcName, probeHandler{})
+	if err != nil {
+		log.Printf("probe: svc.Run(%q) вернул ошибку (вне SCM это ожидаемо): %v", svcName, err)
+		return
+	}
+	log.Printf("probe: svc.Run(%q) отработал штатно", svcName)
+}
+
+type probeHandler struct{}
+
+func (probeHandler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
+	changes <- svc.Status{State: svc.StartPending}
+	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	select {
+	case <-r:
+	case <-time.After(2 * time.Second):
+	}
+	changes <- svc.Status{State: svc.Stopped}
+	return false, 0
+}
+
+// pollStats раз в секунду опрашивает UAPI-пайп движка и пишет дамп в файл атомарно.
 func pollStats(statsPath, tunnelName string) {
 	time.Sleep(2 * time.Second)
 	pipe := `\\.\pipe\ProtectedPrefix\Administrators\AmneziaWG\` + tunnelName
+	tmpPath := statsPath + ".tmp"
 	for {
 		if dump := getDump(pipe); dump != "" {
 			rx, tx, handshake, endpoint := parseDump(dump)
 			content := fmt.Sprintf("%d\n%d\n%d\n%s\n", rx, tx, handshake, endpoint)
-			_ = os.WriteFile(statsPath, []byte(content), 0o644)
+			if err := os.WriteFile(tmpPath, []byte(content), 0o644); err == nil {
+				_ = os.Rename(tmpPath, statsPath)
+			}
 		}
 		time.Sleep(1 * time.Second)
 	}

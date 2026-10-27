@@ -1,0 +1,358 @@
+package ru.larp.desktop
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class ToggleState { OFF, CHECKING, CONNECTING, ON }
+
+data class LarpStats(
+    val role: String = "—",
+    val downKb: Float = 0f,
+    val upKb: Float = 0f,
+    val endpoint: String = "—",
+    val colo: String? = null,
+)
+
+sealed interface ImportStatus {
+    data class Ok(val message: String) : ImportStatus
+    data class Error(val message: String) : ImportStatus
+}
+
+data class ScanState(
+    val running: Boolean = false,
+    val currentIndex: Int = 0,
+    val totalCount: Int = 0,
+    val results: Map<String, EndpointProbe> = emptyMap(),
+)
+
+class LarpViewModel(
+    val scope: CoroutineScope,
+    val profileStore: ProfileStore = ProfileStore(),
+    val serviceTunnel: ServiceTunnel = ServiceTunnel(scope),
+) {
+
+    val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
+    val activeProfileId: StateFlow<String?> = profileStore.activeIdFlow
+    val warpEndpoint: StateFlow<String?> = profileStore.warpEndpointFlow
+    val warpDns: StateFlow<String?> = profileStore.warpDnsFlow
+    val warpDnsCustom: StateFlow<String> = profileStore.warpDnsCustomFlow
+
+    private val _toggleState = MutableStateFlow(ToggleState.OFF)
+    val toggleState: StateFlow<ToggleState> = _toggleState.asStateFlow()
+
+    private val _stats = MutableStateFlow(LarpStats())
+    val stats: StateFlow<LarpStats> = _stats.asStateFlow()
+
+    private val _connectAttempt = MutableStateFlow(1)
+    val connectAttempt: StateFlow<Int> = _connectAttempt.asStateFlow()
+
+    private val _scanState = MutableStateFlow(ScanState())
+    val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
+
+    private val _importStatus = MutableStateFlow<ImportStatus?>(null)
+    val importStatus: StateFlow<ImportStatus?> = _importStatus.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    fun clearError() {
+        _errorMessage.value = null
+    }
+
+    private var scanJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var candidateFallbackIndex = 0
+    private var currentRole: String = Roles.random()
+
+    init {
+        // Подписка на статус службы
+        scope.launch {
+            serviceTunnel.status.collectLatest { tunnelStatus ->
+                when (tunnelStatus) {
+                    is TunnelStatus.Up -> {
+                        _toggleState.value = ToggleState.ON
+                        _errorMessage.value = null
+                        startWatchdog()
+                    }
+                    is TunnelStatus.Connecting -> {
+                        if (_toggleState.value != ToggleState.CHECKING) {
+                            _toggleState.value = ToggleState.CONNECTING
+                        }
+                    }
+                    is TunnelStatus.Down -> {
+                        _toggleState.value = ToggleState.OFF
+                        watchdogJob?.cancel()
+                    }
+                    is TunnelStatus.Failed -> {
+                        _toggleState.value = ToggleState.OFF
+                        watchdogJob?.cancel()
+                        _errorMessage.value = tunnelStatus.error
+                        _importStatus.value = ImportStatus.Error(tunnelStatus.error)
+                    }
+                }
+            }
+        }
+
+        // Подписка на статистику трафика
+        scope.launch {
+            serviceTunnel.stats.collectLatest { s ->
+                val ep = if (s.endpoint.isNotBlank()) s.endpoint else getActiveEndpoint()
+                _stats.value = LarpStats(
+                    role = currentRole,
+                    downKb = s.rxBytes / 1024f,
+                    upKb = s.txBytes / 1024f,
+                    endpoint = ep,
+                    colo = s.colo,
+                )
+            }
+        }
+
+        // Обеспечиваем наличие базового профиля при старте
+        scope.launch {
+            if (profiles.value.isEmpty()) {
+                runCatching { profileStore.ensureDefaultProfile() }
+            }
+        }
+    }
+
+    private fun getActiveEndpoint(): String {
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+        if (active != null) {
+            val ep = WarpEndpoints.extractEndpoint(active.text)
+            if (!ep.isNullOrBlank()) return ep
+        }
+        return warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT
+    }
+
+    fun onToggle() {
+        val current = _toggleState.value
+        if (current == ToggleState.ON || current == ToggleState.CONNECTING || current == ToggleState.CHECKING) {
+            _toggleState.value = ToggleState.OFF
+            watchdogJob?.cancel()
+            serviceTunnel.disconnect()
+        } else {
+            startConnection()
+        }
+    }
+
+    private fun startWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch(Dispatchers.IO) {
+            delay(4_000)
+
+            var lastRx = _stats.value.downKb
+            var windowStart = System.currentTimeMillis()
+            var txAtWindowStart = _stats.value.upKb
+
+            while (isActive && _toggleState.value == ToggleState.ON) {
+                delay(1_000)
+                val rx = _stats.value.downKb
+                val tx = _stats.value.upKb
+                val now = System.currentTimeMillis()
+
+                if (rx > lastRx + 0.2f) {
+                    lastRx = rx
+                    windowStart = now
+                    txAtWindowStart = tx
+                    continue
+                }
+
+                val timePassed = now - windowStart
+                val txGrown = (tx - txAtWindowStart) > 2.0f
+
+                if (timePassed > 4_000 && txGrown) {
+                    val alive = serviceTunnel.isDataChannelAlive()
+                    if (alive) {
+                        windowStart = now
+                        txAtWindowStart = tx
+                        continue
+                    }
+
+                    // Дата-канал не отвечает — перебираем кандидатов для WARP
+                    val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+                    if (active?.source == WarpRegistrar.AUTO_SOURCE) {
+                        val candidates = WarpEndpoints.CANDIDATES
+                        candidateFallbackIndex = (candidateFallbackIndex + 1) % candidates.size
+                        val nextEp = candidates[candidateFallbackIndex].endpoint
+                        _errorMessage.value = "Узел $nextEp: переключение на живой дата-канал..."
+                        selectWarpEndpoint(nextEp)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startConnection() {
+        scope.launch {
+            _toggleState.value = ToggleState.CHECKING
+            _importStatus.value = null
+            _errorMessage.value = null
+            currentRole = Roles.random()
+
+            // Проверяем / создаем активный профиль
+            var active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+            if (active == null) {
+                active = runCatching { profileStore.ensureDefaultProfile() }.getOrNull()
+            }
+            if (active == null) {
+                _toggleState.value = ToggleState.OFF
+                _importStatus.value = ImportStatus.Error("Не удалось получить профиль WARP")
+                return@launch
+            }
+
+            delay(350) // Имитация проверки соединения как в larp.html
+            _toggleState.value = ToggleState.CONNECTING
+
+            // Вычисляем итоговый конфиг с учетом выбранного эндпоинта и DNS
+            var effectiveConf = active.text
+            if (active.source == WarpRegistrar.AUTO_SOURCE) {
+                val chosenEp = warpEndpoint.value
+                if (!chosenEp.isNullOrBlank()) {
+                    effectiveConf = WarpEndpoints.applyEndpoint(effectiveConf, chosenEp)
+                }
+
+                val chosenDns = warpDns.value
+                val servers = when (chosenDns) {
+                    null -> WarpDns.DEFAULT_SERVERS
+                    WarpDns.CUSTOM_ID -> WarpDns.parseServers(warpDnsCustom.value) ?: WarpDns.DEFAULT_SERVERS
+                    else -> WarpDns.PRESETS.firstOrNull { it.id == chosenDns }?.servers ?: WarpDns.DEFAULT_SERVERS
+                }
+                effectiveConf = WarpDns.applyDns(effectiveConf, servers)
+            }
+
+            _connectAttempt.value = _connectAttempt.value + 1
+            serviceTunnel.connect(effectiveConf)
+        }
+    }
+
+    fun setActiveProfile(id: String) {
+        scope.launch {
+            profileStore.setActiveId(id)
+            if (_toggleState.value == ToggleState.ON) {
+                // Переподключение с новым профилем
+                serviceTunnel.disconnect()
+                delay(300)
+                startConnection()
+            }
+        }
+    }
+
+    fun renameProfile(id: String, newName: String) {
+        scope.launch {
+            profileStore.renameProfile(id, newName.trim())
+        }
+    }
+
+    fun removeProfile(id: String) {
+        scope.launch {
+            val wasActive = activeProfileId.value == id
+            profileStore.removeProfile(id)
+            if (wasActive && _toggleState.value == ToggleState.ON) {
+                serviceTunnel.disconnect()
+            }
+        }
+    }
+
+    fun selectWarpEndpoint(endpoint: String?) {
+        scope.launch {
+            profileStore.setWarpEndpoint(endpoint)
+            val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+            if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
+                serviceTunnel.disconnect()
+                delay(300)
+                startConnection()
+            }
+        }
+    }
+
+    fun selectWarpDns(id: String?) {
+        scope.launch {
+            profileStore.setWarpDns(id)
+            val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+            if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
+                serviceTunnel.disconnect()
+                delay(300)
+                startConnection()
+            }
+        }
+    }
+
+    fun setWarpDnsCustom(servers: String) {
+        scope.launch {
+            profileStore.setWarpDnsCustom(servers)
+            if (warpDns.value == WarpDns.CUSTOM_ID && _toggleState.value == ToggleState.ON) {
+                serviceTunnel.disconnect()
+                delay(300)
+                startConnection()
+            }
+        }
+    }
+
+    fun importConfig(rawText: String, sourceName: String): Boolean {
+        val text = rawText.trim()
+        if (text.isEmpty()) {
+            _importStatus.value = ImportStatus.Error("Конфигурация пуста")
+            return false
+        }
+        val hasInterface = text.contains("[Interface]", ignoreCase = true)
+        val hasPeer = text.contains("[Peer]", ignoreCase = true)
+        if (!hasInterface || !hasPeer) {
+            _importStatus.value = ImportStatus.Error("Неверный формат: отсутствуют секции [Interface] или [Peer]")
+            return false
+        }
+
+        // Извлекаем имя из комментария или файла
+        val commentName = Regex("^[#;]\\s*Name\\s*=\\s*([^\\n]+)", RegexOption.MULTILINE)
+            .find(text)?.groupValues?.get(1)?.trim()
+        val name = when {
+            !commentName.isNullOrBlank() -> commentName
+            sourceName.isNotBlank() && !sourceName.contains("буфер") && !sourceName.contains("вручную") -> {
+                sourceName.removeSuffix(".conf").removeSuffix(".conf.txt")
+            }
+            else -> "Туннель #${profiles.value.size + 1}"
+        }
+
+        scope.launch {
+            val p = profileStore.addProfile(name = name, source = sourceName, text = text)
+            profileStore.setActiveId(p.id)
+            _importStatus.value = ImportStatus.Ok("Туннель «$name» добавлен")
+        }
+        return true
+    }
+
+    fun startEndpointScan() {
+        scanJob?.cancel()
+        scanJob = scope.launch(Dispatchers.IO) {
+            val candidates = WarpEndpoints.CANDIDATES
+            _scanState.value = ScanState(
+                running = true,
+                currentIndex = 0,
+                totalCount = candidates.size,
+                results = emptyMap(),
+            )
+            val res = mutableMapOf<String, EndpointProbe>()
+            for ((index, candidate) in candidates.withIndex()) {
+                if (!isActive) break
+                _scanState.value = _scanState.value.copy(currentIndex = index + 1)
+                val probe = serviceTunnel.probeCandidate(candidate.endpoint)
+                res[candidate.endpoint] = probe
+                _scanState.value = _scanState.value.copy(results = res.toMap())
+            }
+            _scanState.value = _scanState.value.copy(running = false)
+        }
+    }
+
+    fun cancelEndpointScan() {
+        scanJob?.cancel()
+        _scanState.value = _scanState.value.copy(running = false)
+    }
+}

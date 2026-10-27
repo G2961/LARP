@@ -22,6 +22,9 @@ import java.util.TimeZone
  */
 object WarpRegistrar {
 
+    /** Метка источника для автосгенерированного профиля. */
+    const val AUTO_SOURCE = "larp-auto"
+
     private const val REGISTER_URL = "https://api.cloudflareclient.com/v0a1951/reg"
     private const val CF_CLIENT_VERSION = "a-6.30-3596"
     private const val CF_USER_AGENT = "okhttp/3.12.1"
@@ -145,7 +148,7 @@ object WarpRegistrar {
 
             [Peer]
             PublicKey = $WARP_PEER_PUBLIC_KEY
-            AllowedIPs = 0.0.0.0/0, ::/0
+            AllowedIPs = 0.0.0.0/1, 128.0.0.0/1, ::/1, 8000::/1
             Endpoint = $DEFAULT_ENDPOINT
             PersistentKeepalive = $PERSISTENT_KEEPALIVE
         """.trimIndent()

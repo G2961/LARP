@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface TunnelStatus {
@@ -28,16 +28,21 @@ data class TunnelStats(
     val txBytes: Long = 0L,
     val lastHandshakeSec: Long = -1L,
     val endpoint: String = "—",
+    val colo: String? = null,
+)
+
+data class EndpointProbe(
+    val endpoint: String,
+    val reachable: Boolean,
+    val latencyMs: Long,
+    val colo: String? = null,
+    val error: String? = null,
 )
 
 /**
- * Туннель на Windows = служба LARP. Служебный процесс (larp-helper.exe)
- * грузит официальный tunnel.dll из AmneziaWG for Windows — весь системный
- * код (wintun, адреса, маршруты, DNS, junk AWG, реконнекты) готовый.
- *
- * Приложение: пишет конфиг в %ProgramData%\LARP, копирует бинарники и
- * управляет службой через элевацию (на машинах с включённым UAC — один
- * запрос на действие).
+ * Туннель на Windows = служба LARP поверх официального tunnel.dll
+ * (AmneziaWG for Windows). Служба создаётся один раз, дальше тумблер
+ * только start/stop. Конфиг перечитывается службой при каждом старте.
  */
 class ServiceTunnel(private val scope: CoroutineScope) {
 
@@ -50,6 +55,19 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     val stats: StateFlow<TunnelStats> = _stats.asStateFlow()
 
     private var pollJob: Job? = null
+    private var traceJob: Job? = null
+    @Volatile
+    private var detectedColo: String? = null
+    @Volatile
+    private var lastGoodStats = TunnelStats()
+
+    val programData: Path = Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP")
+    private val confPath: Path = programData.resolve("larp.conf")
+    private val statsPath: Path = programData.resolve("stats.txt")
+    private val binDir: Path = programData.resolve("bin")
+    private val installScript: Path = programData.resolve("install.ps1")
+    private val installLog: Path = programData.resolve("install.log")
+    private val helperLog: Path = programData.resolve("larp-helper.log")
 
     init {
         startPoll()
@@ -60,39 +78,68 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         _status.value = TunnelStatus.Connecting
         scope.launch(Dispatchers.IO) {
             try {
-                val confPath = serviceConfPath()
-                Files.createDirectories(confPath.parent)
+                val conflicts = findConflictingTunnels()
+                if (conflicts.isNotEmpty()) {
+                    error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
+                }
+
+                Files.createDirectories(programData)
                 Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
 
                 val assets = resolveAssets()
                     ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
 
-                val helperLog = Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "larp-helper.log")
-                runCatching { Files.deleteIfExists(helperLog) }
-
+                // install.ps1: идемпотентная установка и запуск службы.
+                // binPath регистрируем БЕЗ кавычек — в C:\ProgramData\LARP нет
+                // пробелов, а экранированные кавычки в ImagePath раньше
+                // ломали регистрацию (событие 7024, ошибка 2).
+                // binPath обновляем ВСЕГДА: раньше служба создавалась один раз
+                // и навсегда оставалась со старыми флагами/путями.
                 fun q(s: Any): String = s.toString().replace("'", "''")
-                val inner = buildString {
-                    append("sc.exe stop LARP >NUL 2>&1; sc.exe delete LARP >NUL 2>&1; ")
-                    append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null; ")
+                val script = buildString {
+                    append("\$ErrorActionPreference = 'Continue'\n")
+                    append("Start-Transcript -Path '").append(q(installLog)).append("' -Force | Out-Null\n")
+                    append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null\n")
                     for (f in listOf("larp-helper.exe", "tunnel.dll", "wintun.dll")) {
                         append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
-                            .append(q(binDir)).append("\\").append(f).append("' -Force; ")
+                            .append(q(binDir)).append("\\").append(f).append("' -Force\n")
                     }
-                    append("New-Service -Name LARP -BinaryPathName '")
-                        .append('"').append(q(binDir.resolve("larp-helper.exe")))
-                        .append("\" -confFile \"").append(q(confPath))
-                        .append("\" -name LARP -stats \"").append(q(statsPath)).append("\" -log \"").append(q(helperLog)).append("\"' ")
-                    append("-DisplayName 'LARP Tunnel' -StartupType Manual | Out-Null; ")
-                    append("Start-Service LARP")
+                    append("if (-not ((Test-Path '").append(q(binDir.resolve("larp-helper.exe")))
+                        .append("') -and (Test-Path '").append(q(binDir.resolve("tunnel.dll")))
+                        .append("') -and (Test-Path '").append(q(binDir.resolve("wintun.dll")))
+                        .append("'))) { Stop-Transcript; exit 1 }\n")
+                    append("sc.exe stop LARP | Out-Null\n")
+                    append("Start-Sleep -Milliseconds 600\n")
+                    append("\$bin = '").append(q(binDir)).append("\\larp-helper.exe -confFile ")
+                        .append(q(confPath)).append(" -name LARP -stats ")
+                        .append(q(statsPath)).append(" -log ").append(q(helperLog)).append("'\n")
+                    append("if (Get-Service LARP -ErrorAction SilentlyContinue) {\n")
+                    append("  sc.exe config LARP binPath= \$bin | Out-Null\n")
+                    append("} else {\n")
+                    append("  sc.exe create LARP binPath= \$bin DisplayName= 'LARP Tunnel' start= demand | Out-Null\n")
+                    append("}\n")
+                    append("sc.exe sidtype LARP unrestricted | Out-Null\n")
+                    append("try { Start-Service LARP -ErrorAction Stop } catch {\n")
+                    append("  if (-not (Get-Service LARP | Where-Object { \$_.Status -eq 'Running' })) {\n")
+                    append("    Stop-Transcript; exit 1\n")
+                    append("  }\n")
+                    append("}\n")
+                    append("Stop-Transcript\n")
+                    append("exit 0\n")
                 }
+                Files.writeString(installScript, script)
 
-                val output = runElevated(inner)
+                // Выполняем ТЕКСТ скрипта напрямую через -EncodedCommand:
+                // -File ломался о кавычки пути, а exit-коды вызванного через
+                // "& script.ps1" файла до хоста не доезжали. "exit N" на
+                // верхнем уровне -Command хост возвращает честно.
+                val output = runElevatedScript(script, 90)
                 if (output.exit != 0) {
-                    error("Не удалось установить службу (exit=${output.exit}). ${output.text.take(300)}")
+                    error("Установка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
                 }
 
                 var running = false
-                val deadline = System.currentTimeMillis() + 30_000
+                val deadline = System.currentTimeMillis() + 45_000
                 while (System.currentTimeMillis() < deadline) {
                     if (queryServiceRunning()) {
                         running = true
@@ -101,13 +148,13 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                     delay(500)
                 }
                 if (!running) {
-                    val helperTail = runCatching {
-                        Files.readAllLines(helperLog).takeLast(8).joinToString("\n")
-                    }.getOrNull()?.takeIf { it.isNotBlank() }
-                    error(
-                        "Служба LARP не перешла в Running за 30с."
-                            + (helperTail?.let { " Лог: $it" } ?: ""),
-                    )
+                    val query = runCatching {
+                        val shell = ProcessBuilder("sc.exe", "query", "LARP").redirectErrorStream(true).start()
+                        shell.inputStream.bufferedReader().readText().also { shell.waitFor() }
+                    }.getOrDefault("")
+                    val tail = readTextTail(installLog, 15) + "\n" +
+                        readTextTail(helperLog, 15) + "\n" + query
+                    error("Служба LARP не перешла в Running за 45с. ${tail.take(1500)}")
                 }
                 busy.set(false)
                 _status.value = TunnelStatus.Up
@@ -123,9 +170,12 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     fun disconnect() {
         if (!busy.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
-            runCatching { runElevated("Stop-Service LARP -Force -ErrorAction SilentlyContinue") }
+            runCatching {
+                runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nexit 0", 30)
+            }
             busy.set(false)
             _status.value = TunnelStatus.Down
+            lastGoodStats = TunnelStats()
             _stats.value = TunnelStats()
         }
     }
@@ -134,43 +184,167 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         pollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 if (!busy.get()) refreshOnce()
-                delay(3_000)
+                delay(1_000)
             }
         }
     }
 
-    private fun queryServiceRunning(): Boolean =
-        powershellOut("(Get-Service LARP -ErrorAction SilentlyContinue).Status")
-            .trim().equals("Running", ignoreCase = true)
-
     private fun refreshOnce() {
         val running = queryServiceRunning()
-        val stats = readStats()
         if (!busy.get()) {
+            val wasUp = _status.value is TunnelStatus.Up
             _status.value = if (running) TunnelStatus.Up else TunnelStatus.Down
+            if (running && !wasUp) {
+                checkColoTrace()
+            } else if (!running && wasUp) {
+                detectedColo = null
+            }
         }
-        _stats.value = stats
+        val s = readStats()
+        _stats.value = s.copy(colo = detectedColo)
     }
 
-    /** stats.txt: rx\ntx\nhandshake\nendpoint (пишет хелпер из UAPI-пайпа). */
-    private fun readStats(): TunnelStats = runCatching {
-        val lines = Files.readAllLines(statsPath)
-        TunnelStats(
-            rxBytes = lines.getOrNull(0)?.toLongOrNull() ?: 0L,
-            txBytes = lines.getOrNull(1)?.toLongOrNull() ?: 0L,
-            lastHandshakeSec = lines.getOrNull(2)?.toLongOrNull() ?: -1L,
-            endpoint = lines.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "—",
-        )
-    }.getOrDefault(TunnelStats())
+    private fun checkColoTrace() {
+        traceJob?.cancel()
+        traceJob = scope.launch(Dispatchers.IO) {
+            delay(1_200) // даем туннелю устояться
+            for (attempt in 1..3) {
+                val colo = fetchColo()
+                if (colo != null) {
+                    detectedColo = colo
+                    _stats.value = _stats.value.copy(colo = colo)
+                    break
+                }
+                delay(2_000)
+            }
+        }
+    }
 
-    private fun serviceConfPath(): Path =
-        Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "larp.conf")
+    private fun fetchColo(): String? = runCatching {
+        val conn = java.net.URI("https://1.1.1.1/cdn-cgi/trace").toURL().openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 3_000
+        conn.readTimeout = 3_000
+        conn.requestMethod = "GET"
+        if (conn.responseCode in 200..299) {
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
+        } else null
+    }.getOrNull()
 
-    private val binDir: Path =
-        Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "bin")
+    suspend fun isDataChannelAlive(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = java.net.URI("https://1.1.1.1/cdn-cgi/trace").toURL().openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 3_000
+            conn.readTimeout = 3_000
+            conn.requestMethod = "GET"
+            conn.responseCode in 200..299
+        }.getOrDefault(false)
+    }
 
-    private val statsPath: Path =
-        Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP", "stats.txt")
+    suspend fun probeCandidate(endpoint: String): EndpointProbe = withContext(Dispatchers.IO) {
+        val rawHost = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
+        try {
+            val p = ProcessBuilder("ping", "-n", "1", "-w", "1200", rawHost)
+                .redirectErrorStream(true)
+                .start()
+            val bytes = p.inputStream.readBytes()
+            p.waitFor(2, TimeUnit.SECONDS)
+
+            val text = listOf("CP866", "UTF-8", "windows-1251").firstNotNullOfOrNull { enc ->
+                runCatching {
+                    val s = String(bytes, java.nio.charset.Charset.forName(enc))
+                    if (s.contains("TTL=", ignoreCase = true) || s.contains("ms", ignoreCase = true) || s.contains("мс", ignoreCase = true)) s else null
+                }.getOrNull()
+            } ?: String(bytes)
+
+            val match = Regex("(?:time|время|\\b)[=<](\\d+)").find(text)
+                ?: Regex("=(\\d+)\\s*(?:ms|мс|мсек)", RegexOption.IGNORE_CASE).find(text)
+
+            val hasTtl = text.contains("TTL=", ignoreCase = true) || text.contains("TTL", ignoreCase = true)
+
+            if (match != null || hasTtl) {
+                val ms = match?.groupValues?.get(1)?.toLongOrNull() ?: 1L
+                val colo = if (_status.value is TunnelStatus.Up && endpoint == _stats.value.endpoint) detectedColo else null
+                EndpointProbe(endpoint, reachable = true, latencyMs = ms, colo = colo)
+            } else {
+                EndpointProbe(endpoint, reachable = false, latencyMs = 0L, error = "нет ответа")
+            }
+        } catch (t: Throwable) {
+            EndpointProbe(endpoint, reachable = false, latencyMs = 0L, error = t.message ?: "ошибка сети")
+        }
+    }
+
+    private fun queryServiceRunning(): Boolean {
+        val state = runCatching {
+            val shell = ProcessBuilder("sc.exe", "query", "LARP").redirectErrorStream(true).start()
+            val text = shell.inputStream.bufferedReader().readText()
+            shell.waitFor()
+            text
+        }.getOrDefault("")
+        return state.contains("RUNNING")
+    }
+
+    private fun readStats(): TunnelStats {
+        return runCatching {
+            if (!Files.isRegularFile(statsPath)) return lastGoodStats
+            val lines = Files.readAllLines(statsPath)
+            val rx = lines.getOrNull(0)?.toLongOrNull()
+            val tx = lines.getOrNull(1)?.toLongOrNull()
+            if (rx != null && tx != null) {
+                lastGoodStats = TunnelStats(
+                    rxBytes = rx,
+                    txBytes = tx,
+                    lastHandshakeSec = lines.getOrNull(2)?.toLongOrNull() ?: lastGoodStats.lastHandshakeSec,
+                    endpoint = lines.getOrNull(3)?.takeIf { it.isNotBlank() } ?: lastGoodStats.endpoint,
+                )
+            }
+            lastGoodStats
+        }.getOrDefault(lastGoodStats)
+    }
+
+    private fun findConflictingTunnels(): List<String> = runCatching {
+        val p = ProcessBuilder(
+            "powershell", "-NoProfile", "-Command",
+            "Get-Service | Where-Object { (\$_.Name -like 'AmneziaWGTunnel$*' -or \$_.Name -like 'WireGuardTunnel$*') -and \$_.Status -eq 'Running' } | Select-Object -ExpandProperty DisplayName"
+        ).redirectErrorStream(true).start()
+        val lines = p.inputStream.bufferedReader().readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains("LARP") }
+        p.waitFor(2, TimeUnit.SECONDS)
+        lines
+    }.getOrDefault(emptyList())
+
+    /** Элевация: скрипт выполняется в повышенном powershell через -EncodedCommand. */
+    private fun runElevatedScript(script: String, timeoutSec: Long): Output {
+        val encoded = java.util.Base64.getEncoder()
+            .encodeToString(script.toByteArray(Charsets.UTF_16LE))
+        // -Wait -PassThru + exit: без них exit-код дочернего процесса
+        // терялся и установка всегда выглядела успешной
+        val ps = "\$p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru " +
+            "-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','$encoded'; " +
+            "exit \$p.ExitCode"
+        val shell = ProcessBuilder(
+            "powershell", "-NoProfile", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps,
+        ).redirectErrorStream(true).start()
+        val finished = shell.waitFor(timeoutSec, TimeUnit.SECONDS)
+        if (!finished) {
+            shell.destroyForcibly()
+            return Output(-1, "Оболочка не завершилась за ${timeoutSec}с")
+        }
+        val text = shell.inputStream.bufferedReader().readText()
+        return Output(shell.exitValue(), text)
+    }
+
+    private fun runElevatedText(path: String): String = runCatching {
+        Files.readString(Paths.get(path))
+    }.getOrDefault("")
+
+    private fun readTextTail(path: Path, lines: Int): String = runCatching {
+        Files.readAllLines(path).takeLast(lines).joinToString("\n")
+    }.getOrDefault("")
+
+    private class Output(val exit: Int, val text: String)
 
     /** Папка с бинарниками туннеля: рядом с exe приложения или его родителем. */
     private fun resolveAssets(): Path? {
@@ -200,30 +374,4 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
         return found
     }
-
-    /** Запуск команды с повышением прав; вывод — stdout+stderr процесса. */
-    private fun runElevated(command: String): Output {
-        val encoded = Base64.getEncoder().encodeToString(command.toByteArray(Charsets.UTF_16LE))
-        val ps = "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList " +
-            "'-NoProfile','-EncodedCommand','$encoded'"
-        val shell = ProcessBuilder(
-            "powershell", "-NoProfile", "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + ps,
-        ).redirectErrorStream(true).start()
-        val text = shell.inputStream.bufferedReader().readText()
-        val exit = shell.waitFor()
-        return Output(exit, text)
-    }
-
-    private fun powershellOut(script: String): String = runCatching {
-        val shell = ProcessBuilder(
-            "powershell", "-NoProfile", "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script,
-        ).redirectErrorStream(true).start()
-        val text = shell.inputStream.bufferedReader().readText()
-        shell.waitFor()
-        text
-    }.getOrDefault("")
-
-    private class Output(val exit: Int, val text: String)
 }
