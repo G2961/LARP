@@ -29,6 +29,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+
+	"github.com/amnezia-vpn/amneziawg-windows/v3/tunnel/winipcfg"
 )
 
 var procWireGuardTunnelService *syscall.Proc
@@ -195,6 +197,10 @@ func pollStats(statsPath, tunnelName string, guard *routeGuard) {
 	for {
 		if dump := getDump(pipe); dump != "" {
 			rx, tx, handshake, endpoint := parseDump(dump)
+			if ifaceRx, ifaceTx, ok := tunnelInterfaceStats(tunnelName); ok {
+				rx = int64(ifaceRx)
+				tx = int64(ifaceTx)
+			}
 			if endpoint != "—" {
 				guard.ensureEndpoint(endpoint)
 			}
@@ -222,6 +228,28 @@ func getDump(pipe string) string {
 		return ""
 	}
 	return string(buf[:n])
+}
+
+func tunnelInterfaceStats(name string) (rx, tx uint64, ok bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, 0, false
+	}
+	addresses, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagDefault)
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, addr := range addresses {
+		if !strings.EqualFold(addr.FriendlyName(), name) {
+			continue
+		}
+		row, err := addr.LUID.Interface()
+		if err != nil || row.OperStatus != winipcfg.IfOperStatusUp {
+			return 0, 0, false
+		}
+		return row.InOctets, row.OutOctets, true
+	}
+	return 0, 0, false
 }
 
 func parseDump(dump string) (rx, tx, handshake int64, endpoint string) {
