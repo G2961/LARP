@@ -151,7 +151,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
     }
 
-    private fun startService(confText: String, assets: Path) {
+    private suspend fun startService(confText: String, assets: Path) {
         Files.createDirectories(programData)
         Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
 
