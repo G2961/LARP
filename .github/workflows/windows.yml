@@ -8,6 +8,13 @@ on:
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
@@ -54,8 +61,17 @@ jobs:
           if exist engine-assets\wintun.dll copy /y engine-assets\wintun.dll "%PKG%\tunnel\"
           dir "%PKG%"
 
-      - name: Upload package
-        uses: actions/upload-artifact@v4
-        with:
-          name: LARP-windows
-          path: windows/app/build/compose/binaries/main/app/LARP/
+      - name: Archive package
+        shell: pwsh
+        working-directory: windows
+        run: |
+          Compress-Archive -Path "app\build\compose\binaries\main\app\LARP" -DestinationPath "LARP-windows.zip" -Force
+
+      - name: Publish Windows release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete windows-latest --yes --cleanup-tag 2>$null
+          gh release create windows-latest "windows/LARP-windows.zip" --title "LARP для Windows (последняя сборка)" --notes "Автоматическая сборка из main. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"

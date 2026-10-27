@@ -43,3 +43,5 @@ cd windows
 ```cmd
 build-all.cmd
 ```
+
+Готовые сборки публикуются в GitHub Releases: `windows-latest`.
