@@ -45,162 +45,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
-import java.awt.Cursor
-import java.awt.Point
-import java.awt.Rectangle
-import java.awt.Window
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
-
-/**
- * Обработчик изменения размеров окна (resize) за края и углы при undecorated = true.
- */
-internal class WindowResizeHelper(
-    private val window: Window,
-    private val windowState: WindowState,
-    private val borderThickness: Int = 6,
-    private val minWidth: Int = 380,
-    private val minHeight: Int = 540,
-) : MouseAdapter() {
-
-    private var resizeCursor: Int = Cursor.DEFAULT_CURSOR
-    private var dragStartScreen: Point? = null
-    private var startBounds: Rectangle? = null
-
-    override fun mouseMoved(e: MouseEvent) {
-        if (windowState.placement == WindowPlacement.Maximized) {
-            if (window.cursor.type != Cursor.DEFAULT_CURSOR) {
-                window.cursor = Cursor.getDefaultCursor()
-            }
-            return
-        }
-        val p = e.point
-        val w = window.width
-        val h = window.height
-        val onLeft = p.x in 0..borderThickness
-        val onRight = p.x in (w - borderThickness)..w
-        val onTop = p.y in 0..borderThickness
-        val onBottom = p.y in (h - borderThickness)..h
-
-        val cursor = when {
-            onTop && onLeft -> Cursor.NW_RESIZE_CURSOR
-            onTop && onRight -> Cursor.NE_RESIZE_CURSOR
-            onBottom && onLeft -> Cursor.SW_RESIZE_CURSOR
-            onBottom && onRight -> Cursor.SE_RESIZE_CURSOR
-            onLeft -> Cursor.W_RESIZE_CURSOR
-            onRight -> Cursor.E_RESIZE_CURSOR
-            onTop -> Cursor.N_RESIZE_CURSOR
-            onBottom -> Cursor.S_RESIZE_CURSOR
-            else -> Cursor.DEFAULT_CURSOR
-        }
-        resizeCursor = cursor
-        if (window.cursor.type != cursor) {
-            window.cursor = Cursor.getPredefinedCursor(cursor)
-        }
-    }
-
-    override fun mousePressed(e: MouseEvent) {
-        if (resizeCursor != Cursor.DEFAULT_CURSOR &&
-            windowState.placement != WindowPlacement.Maximized
-        ) {
-            dragStartScreen = e.locationOnScreen
-            startBounds = window.bounds
-        }
-    }
-
-    override fun mouseDragged(e: MouseEvent) {
-        val start = dragStartScreen ?: return
-        val orig = startBounds ?: return
-        val current = e.locationOnScreen
-        val dx = current.x - start.x
-        val dy = current.y - start.y
-
-        var newX = orig.x
-        var newY = orig.y
-        var newW = orig.width
-        var newH = orig.height
-
-        when (resizeCursor) {
-            Cursor.E_RESIZE_CURSOR -> {
-                newW = (orig.width + dx).coerceAtLeast(minWidth)
-            }
-            Cursor.W_RESIZE_CURSOR -> {
-                val cand = orig.width - dx
-                if (cand >= minWidth) {
-                    newX = orig.x + dx
-                    newW = cand
-                } else {
-                    newX = orig.x + (orig.width - minWidth)
-                    newW = minWidth
-                }
-            }
-            Cursor.S_RESIZE_CURSOR -> {
-                newH = (orig.height + dy).coerceAtLeast(minHeight)
-            }
-            Cursor.N_RESIZE_CURSOR -> {
-                val cand = orig.height - dy
-                if (cand >= minHeight) {
-                    newY = orig.y + dy
-                    newH = cand
-                } else {
-                    newY = orig.y + (orig.height - minHeight)
-                    newH = minHeight
-                }
-            }
-            Cursor.SE_RESIZE_CURSOR -> {
-                newW = (orig.width + dx).coerceAtLeast(minWidth)
-                newH = (orig.height + dy).coerceAtLeast(minHeight)
-            }
-            Cursor.SW_RESIZE_CURSOR -> {
-                val cand = orig.width - dx
-                if (cand >= minWidth) {
-                    newX = orig.x + dx
-                    newW = cand
-                } else {
-                    newX = orig.x + (orig.width - minWidth)
-                    newW = minWidth
-                }
-                newH = (orig.height + dy).coerceAtLeast(minHeight)
-            }
-            Cursor.NE_RESIZE_CURSOR -> {
-                newW = (orig.width + dx).coerceAtLeast(minWidth)
-                val cand = orig.height - dy
-                if (cand >= minHeight) {
-                    newY = orig.y + dy
-                    newH = cand
-                } else {
-                    newY = orig.y + (orig.height - minHeight)
-                    newH = minHeight
-                }
-            }
-            Cursor.NW_RESIZE_CURSOR -> {
-                val candW = orig.width - dx
-                if (candW >= minWidth) {
-                    newX = orig.x + dx
-                    newW = candW
-                } else {
-                    newX = orig.x + (orig.width - minWidth)
-                    newW = minWidth
-                }
-                val candH = orig.height - dy
-                if (candH >= minHeight) {
-                    newY = orig.y + dy
-                    newH = candH
-                } else {
-                    newY = orig.y + (orig.height - minHeight)
-                    newH = minHeight
-                }
-            }
-        }
-
-        window.setBounds(newX, newY, newW, newH)
-    }
-
-    override fun mouseReleased(e: MouseEvent) {
-        dragStartScreen = null
-        startBounds = null
-    }
-}
+import com.sun.jna.Platform
+import java.awt.Frame
 
 /**
  * Базовая кнопка управления окном (свернуть, развернуть, закрыть) с hover-эффектом.
@@ -331,6 +177,9 @@ fun CloseButton(onClick: () -> Unit) {
 
 /**
  * Кастомный заголовок окна LARP со встроенной областью перетаскивания и кнопками управления.
+ *
+ * В Windows перетаскивание и снап делает сама ОС (см. [Win32WindowCustomizer]),
+ * поэтому ручной setLocation там отключён — именно он вызывал тряску окна.
  */
 @Composable
 fun FrameWindowScope.CustomTitleBar(
@@ -338,7 +187,36 @@ fun FrameWindowScope.CustomTitleBar(
     titleBarBg: Color = Bg,
     onClose: () -> Unit,
 ) {
-    val isMaximized = windowState.placement == WindowPlacement.Maximized
+    val isMaximized = windowState.placement == WindowPlacement.Maximized ||
+        (window.extendedState and Frame.MAXIMIZED_BOTH != 0)
+
+    val titleBarDragModifier = if (Platform.isWindows()) {
+        Modifier
+    } else {
+        Modifier
+            .pointerInput(window) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    val loc = window.location
+                    window.setLocation(
+                        (loc.x + dragAmount.x).toInt(),
+                        (loc.y + dragAmount.y).toInt(),
+                    )
+                }
+            }
+            .pointerInput(windowState) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        windowState.placement =
+                            if (windowState.placement == WindowPlacement.Maximized) {
+                                WindowPlacement.Floating
+                            } else {
+                                WindowPlacement.Maximized
+                            }
+                    },
+                )
+            }
+    }
 
     Row(
         modifier = Modifier
@@ -351,27 +229,7 @@ fun FrameWindowScope.CustomTitleBar(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .pointerInput(window) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val loc = window.location
-                        window.setLocation(
-                            (loc.x + dragAmount.x).toInt(),
-                            (loc.y + dragAmount.y).toInt(),
-                        )
-                    }
-                }
-                .pointerInput(windowState) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
-                                WindowPlacement.Floating
-                            } else {
-                                WindowPlacement.Maximized
-                            }
-                        },
-                    )
-                },
+                .then(titleBarDragModifier),
         ) {
             Row(
                 modifier = Modifier
@@ -417,7 +275,10 @@ fun FrameWindowScope.CustomTitleBar(
 }
 
 /**
- * Оболочка окна для undecorated = true: добавляет аккуратную рамку, кастомный заголовок и ресайз.
+ * Оболочка окна: кастомный заголовок и контент.
+ *
+ * На Windows подключается нативная обработка рамки (Aero Snap, ресайз, перетаскивание),
+ * на остальных платформах ресайз обеспечивает Compose Desktop.
  */
 @Composable
 fun FrameWindowScope.WindowFrame(
@@ -427,16 +288,16 @@ fun FrameWindowScope.WindowFrame(
     content: @Composable () -> Unit,
 ) {
     DisposableEffect(window) {
-        val resizer = WindowResizeHelper(window, windowState)
-        window.addMouseListener(resizer)
-        window.addMouseMotionListener(resizer)
-        onDispose {
-            window.removeMouseListener(resizer)
-            window.removeMouseMotionListener(resizer)
+        val customizer = if (Platform.isWindows()) {
+            Win32WindowCustomizer(window).also { it.install() }
+        } else {
+            null
         }
+        onDispose { customizer?.uninstall() }
     }
 
-    val isMaximized = windowState.placement == WindowPlacement.Maximized
+    val isMaximized = windowState.placement == WindowPlacement.Maximized ||
+        (window.extendedState and Frame.MAXIMIZED_BOTH != 0)
     val borderModifier = if (!isMaximized) {
         Modifier.border(1.dp, CardBorder)
     } else {
