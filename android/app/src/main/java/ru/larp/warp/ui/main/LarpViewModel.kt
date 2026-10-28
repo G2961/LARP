@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import ru.larp.warp.data.Profile
 import ru.larp.warp.data.ProfileStore
@@ -379,6 +380,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                     results = _scanState.value.results + (candidate.endpoint to probe),
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _importStatus.value = ImportStatus.Error("Скан прерван: ${e.localizedMessage ?: "ошибка VPN-службы"}")
         } finally {
             _scanState.value = _scanState.value.copy(running = false)
         }
