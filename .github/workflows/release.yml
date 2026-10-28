@@ -40,33 +40,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Publish one versioned release for both platforms
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-assets
+          path: windows-assets
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-assets
+          path: android-assets
+      - name: Publish unified release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo 'Invalid release version'; exit 1; }
           TAG="v$VERSION"
-          # Versioned releases are immutable. Later builds still update the two latest releases.
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
-              echo "$TAG is an incomplete draft; inspect it before retrying publication."
-              exit 1
-            fi
-            echo "$TAG already exists; preserving the published versioned release."
-            exit 0
-          fi
-          for tag in windows-latest android-latest; do
-            gh release view "$tag" --json body --jq .body | grep -F '${{ github.sha }}'
-          done
-          mkdir release-assets
-          gh release download windows-latest --pattern LARP-Setup.exe --pattern LARP-windows.zip --pattern LARP-test-signing.cer --dir release-assets
-          gh release download android-latest --pattern LARP-release.apk --dir release-assets
-          mv release-assets/LARP-Setup.exe "release-assets/LARP-$VERSION-Setup.exe"
-          mv release-assets/LARP-release.apk "release-assets/LARP-$VERSION.apk"
+          mkdir -p release-assets
+          cp windows-assets/LARP-Setup.exe "release-assets/LARP-$VERSION-Setup.exe"
+          cp windows-assets/LARP-windows.zip "release-assets/LARP-windows.zip"
+          cp windows-assets/LARP-test-signing.cer "release-assets/LARP-test-signing.cer"
+          cp android-assets/LARP-release.apk "release-assets/LARP-$VERSION.apk"
           (cd release-assets && sha256sum *.exe *.apk *.zip *.cer > SHA256SUMS.txt)
-          gh release create "$TAG" release-assets/* --target '${{ github.sha }}' --draft --latest=false \
-            --title "LARP $VERSION — Windows и Android" \
-            --notes "Windows: установщик EXE и portable ZIP со встроенной Java. Android: подписанный APK (совместим с прежней подписью). Windows EXE и деинсталлятор подписаны самоподписанным тестовым сертификатом LARP Test Publisher, не доверенным публичным CA; предупреждения Windows могут сохраняться. Закрытый ключ находится в GitHub Secrets. CER содержит только публичный сертификат и не устанавливается автоматически. Коммит: ${{ github.sha }}. [Проверки и сборка](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
-          # Publish only after every asset has uploaded successfully.
-          gh release edit "$TAG" --draft=false --latest
+          NOTES="Windows: установщик EXE и portable ZIP со встроенной Java. Android: подписанный APK (совместим с прежней подписью). Windows EXE и деинсталлятор подписаны самоподписанным тестовым сертификатом LARP Test Publisher, не доверенным публичным CA; предупреждения Windows могут сохраняться. Закрытый ключ находится в GitHub Secrets. CER содержит только публичный сертификат и не устанавливается автоматически. Коммит: ${{ github.sha }}. [Проверки и сборка](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --target '${{ github.sha }}' --title "LARP $VERSION — Windows и Android" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" release-assets/* --target '${{ github.sha }}' --latest \
+              --title "LARP $VERSION — Windows и Android" \
+              --notes "$NOTES"
+          fi

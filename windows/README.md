@@ -60,4 +60,4 @@ Portable-сборка со службой и заранее подготовле
 build-all.cmd
 ```
 
-Готовые сборки публикуются в GitHub Releases: `windows-latest`.
+Готовые сборки публикуются в едином GitHub Release: [релиз 1.0](https://github.com/G2961/LARP/releases/tag/v1.0).
