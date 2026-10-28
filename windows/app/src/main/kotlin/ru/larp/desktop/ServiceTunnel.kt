@@ -3,18 +3,22 @@ package ru.larp.desktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface TunnelStatus {
     data object Down : TunnelStatus
@@ -46,7 +50,7 @@ data class EndpointProbe(
  */
 class ServiceTunnel(private val scope: CoroutineScope) {
 
-    private val busy = AtomicBoolean(false)
+    private val operationMutex = Mutex()
 
     private val _status = MutableStateFlow<TunnelStatus>(TunnelStatus.Down)
     val status: StateFlow<TunnelStatus> = _status.asStateFlow()
@@ -87,65 +91,69 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         handshakeTimeoutMs: Long = 7_000,
         onAttempt: (Int, ConnectAttempt) -> Unit = { _, _ -> },
     ): ConnectAttempt? = withContext(Dispatchers.IO) {
-        if (!busy.compareAndSet(false, true)) return@withContext null
-        _status.value = TunnelStatus.Connecting
-        // чистим устаревшую статистику прошлой сессии
-        lastGoodStats = TunnelStats()
-        _stats.value = TunnelStats()
-        detectedColo = null
-        var winner: ConnectAttempt? = null
-        var failure: String? = null
-        try {
-            val conflicts = findConflictingTunnels()
-            if (conflicts.isNotEmpty()) {
-                error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
-            }
-            val assets = resolveAssets()
-                ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
-            for ((i, attempt) in attempts.withIndex()) {
-                onAttempt(i, attempt)
-                val sinceSec = System.currentTimeMillis() / 1000
-                startService(attempt.conf, assets)
-                if (waitHandshake(sinceSec, handshakeTimeoutMs)) {
-                    winner = attempt
-                    break
+        operationMutex.withLock {
+            traceJob?.cancel()
+            _status.value = TunnelStatus.Connecting
+            // чистим устаревшую статистику прошлой сессии
+            lastGoodStats = TunnelStats()
+            _stats.value = TunnelStats()
+            detectedColo = null
+            var winner: ConnectAttempt? = null
+            var failure: String? = null
+            try {
+                val conflicts = findConflictingTunnels()
+                if (conflicts.isNotEmpty()) {
+                    error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
                 }
+                val assets = resolveAssets()
+                    ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
+                for ((i, attempt) in attempts.withIndex()) {
+                    ensureActive()
+                    onAttempt(i, attempt)
+                    val sinceSec = System.currentTimeMillis() / 1000
+                    startService(attempt.conf, assets)
+                    if (waitHandshake(sinceSec, handshakeTimeoutMs)) {
+                        winner = attempt
+                        break
+                    }
+                }
+                if (winner == null) {
+                    stopService()
+                    failure = "Нет ответа от узла WARP (handshake не пришёл ни на одном из портов). Возможно, UDP режется провайдером."
+                }
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                failure = t.message ?: "Не удалось запустить туннель"
+                withContext(NonCancellable) { runCatching { stopService() } }
             }
-            if (winner == null) {
-                runCatching { runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nexit 0", 30) }
-                failure = "Нет ответа от узла WARP (handshake не пришёл ни на одном из портов). Возможно, UDP режется провайдером."
+            if (winner != null) {
+                _status.value = TunnelStatus.Up
+            } else if (failure != null) {
+                _status.value = TunnelStatus.Failed(failure)
             }
-        } catch (t: kotlinx.coroutines.CancellationException) {
-            throw t
-        } catch (t: Throwable) {
-            failure = t.message ?: "Не удалось запустить туннель"
-        } finally {
-            busy.set(false)
+            winner
         }
-        if (winner != null) {
-            _status.value = TunnelStatus.Up
-        } else if (failure != null) {
-            _status.value = TunnelStatus.Failed(failure)
-        }
-        winner
     }
 
     /** Ждёт handshake, случившийся ПОСЛЕ [sinceSec]. Сам подталкивает трафик, т.к. WG хэндшейкится лишь при первом пакете. */
-    private suspend fun waitHandshake(sinceSec: Long, timeoutMs: Long): Boolean {
+    private suspend fun waitHandshake(sinceSec: Long, timeoutMs: Long): Boolean = coroutineScope {
         val deadline = System.currentTimeMillis() + timeoutMs
-        val kick = scope.launch(Dispatchers.IO) {
+        val kick = launch(Dispatchers.IO) {
             delay(800)
-            fetchColo()?.let { detectedColo = it }
+            val colo = fetchColo()
+            ensureActive()
+            colo?.let { detectedColo = it }
         }
         try {
             while (System.currentTimeMillis() < deadline) {
-                if (!queryServiceRunning()) return false
+                if (!queryServiceRunning()) return@coroutineScope false
                 val s = readStats()
                 _stats.value = s.copy(colo = detectedColo)
-                if (s.lastHandshakeSec >= sinceSec - 2) return true
+                if (s.lastHandshakeSec >= sinceSec - 2) return@coroutineScope true
                 delay(400)
             }
-            return false
+            false
         } finally {
             kick.cancel()
         }
@@ -164,18 +172,11 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         // и навсегда оставалась со старыми флагами/путями.
         fun q(s: Any): String = s.toString().replace("'", "''")
         val script = buildString {
-            append("\$ErrorActionPreference = 'Continue'\n")
+            append("\$ErrorActionPreference = 'Stop'\n")
             append("Start-Transcript -Path '").append(q(installLog)).append("' -Force | Out-Null\n")
             append("New-Item -ItemType Directory -Force -Path '").append(q(binDir)).append("' | Out-Null\n")
-            append("sc.exe stop LARP | Out-Null\n")
-            append("for (\$i = 0; \$i -lt 40; \$i++) {\n")
-            append("  \$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
-            append("  if (-not \$svc -or \$svc.Status -eq 'Stopped') { break }\n")
-            append("  Start-Sleep -Milliseconds 250\n")
-            append("}\n")
+            append(serviceStopScript())
             append("Remove-Item '").append(q(statsPath)).append("' -Force -ErrorAction SilentlyContinue\n")
-            append("\$svc = Get-Service LARP -ErrorAction SilentlyContinue\n")
-            append("if (\$svc -and \$svc.Status -ne 'Stopped') { Stop-Transcript; exit 1 }\n")
             for (f in listOf("larp-helper.exe", "tunnel.dll", "wintun.dll")) {
                 append("Copy-Item '").append(q(assets.resolve(f))).append("' '")
                     .append(q(binDir)).append("\\").append(f).append("' -Force\n")
@@ -192,7 +193,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             append("} else {\n")
             append("  sc.exe create LARP binPath= \$bin DisplayName= 'LARP Tunnel' start= demand | Out-Null\n")
             append("}\n")
+            append("if (\$LASTEXITCODE -ne 0) { Stop-Transcript; exit 1 }\n")
             append("sc.exe sidtype LARP unrestricted | Out-Null\n")
+            append("if (\$LASTEXITCODE -ne 0) { Stop-Transcript; exit 1 }\n")
             append("try { Start-Service LARP -ErrorAction Stop } catch {\n")
             append("  if (-not (Get-Service LARP | Where-Object { \$_.Status -eq 'Running' })) {\n")
             append("    Stop-Transcript; exit 1\n")
@@ -211,6 +214,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         if (output.exit != 0) {
             error("Установка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
         }
+        kotlin.coroutines.coroutineContext.ensureActive()
 
         var running = false
         val deadline = System.currentTimeMillis() + 45_000
@@ -232,23 +236,54 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
     }
 
-    fun disconnect() {
-        if (!busy.compareAndSet(false, true)) return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                runElevatedScript("Stop-Service LARP -Force -ErrorAction SilentlyContinue\nRemove-Item '${statsPath.toString().replace("'", "''")}' -Force -ErrorAction SilentlyContinue\nexit 0", 30)
+    suspend fun disconnect() = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            withContext(NonCancellable) {
+                traceJob?.cancel()
+                try {
+                    stopService()
+                    detectedColo = null
+                    lastGoodStats = TunnelStats()
+                    _stats.value = TunnelStats()
+                    _status.value = TunnelStatus.Down
+                } catch (t: Throwable) {
+                    _status.value = TunnelStatus.Failed(t.message ?: "Не удалось остановить туннель")
+                }
             }
-            busy.set(false)
-            _status.value = TunnelStatus.Down
-            lastGoodStats = TunnelStats()
-            _stats.value = TunnelStats()
+        }
+    }
+
+    /** SCM может сообщить Stopped раньше, чем helper удалит маршруты и освободит DLL. */
+    private fun serviceStopScript(): String = """
+        ${'$'}svc = Get-Service LARP -ErrorAction SilentlyContinue
+        ${'$'}servicePid = (Get-CimInstance Win32_Service -Filter "Name='LARP'" -ErrorAction Stop).ProcessId
+        ${'$'}serviceProcess = if (${'$'}servicePid) { Get-Process -Id ${'$'}servicePid -ErrorAction SilentlyContinue } else { ${'$'}null }
+        if (${'$'}svc -and ${'$'}svc.Status -ne 'Stopped') {
+            if (${'$'}serviceProcess) { ${'$'}null = ${'$'}serviceProcess.Handle }
+            Stop-Service LARP -Force -ErrorAction Stop
+            ${'$'}svc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(45))
+        }
+        if (${'$'}serviceProcess -and -not ${'$'}serviceProcess.HasExited -and -not ${'$'}serviceProcess.WaitForExit(15000)) {
+            throw 'Процесс службы LARP не завершился после остановки'
+        }
+    """.trimIndent() + "\n"
+
+    private fun stopService() {
+        val script = "\$ErrorActionPreference = 'Stop'\n" + serviceStopScript() +
+            "Remove-Item '${statsPath.toString().replace("'", "''")}' -Force -ErrorAction SilentlyContinue\nexit 0"
+        val output = runElevatedScript(script, 90)
+        if (output.exit != 0) {
+            error("Остановка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
         }
     }
 
     private fun startPoll() {
         pollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                if (!busy.get()) refreshOnce()
+                // Опрос и публикация статуса тоже входят в ту же критическую секцию.
+                if (operationMutex.tryLock()) {
+                    try { refreshOnce() } finally { operationMutex.unlock() }
+                }
                 delay(1_000)
             }
         }
@@ -256,20 +291,24 @@ class ServiceTunnel(private val scope: CoroutineScope) {
 
     private fun refreshOnce() {
         val running = queryServiceRunning()
-        if (!busy.get()) {
+        val s = if (running) readStats() else {
+            lastGoodStats = TunnelStats()
+            TunnelStats()
+        }
+        if (_status.value !is TunnelStatus.Failed) {
             val wasUp = _status.value is TunnelStatus.Up
-            _status.value = if (running) TunnelStatus.Up else TunnelStatus.Down
-            if (running && !wasUp) {
+            _status.value = when {
+                !running -> TunnelStatus.Down
+                s.lastHandshakeSec > 0 -> TunnelStatus.Up
+                else -> TunnelStatus.Connecting
+            }
+            if (_status.value is TunnelStatus.Up && !wasUp) {
                 checkColoTrace()
             } else if (!running && wasUp) {
                 detectedColo = null
             }
         }
-        val s = if (running) readStats() else {
-            lastGoodStats = TunnelStats()
-            TunnelStats()
-        }
-        if (!busy.get()) _stats.value = s.copy(colo = detectedColo)
+        _stats.value = s.copy(colo = detectedColo)
     }
 
     private fun checkColoTrace() {
@@ -278,9 +317,15 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             delay(1_200) // даем туннелю устояться
             for (attempt in 1..3) {
                 val colo = fetchColo()
+                ensureActive()
                 if (colo != null) {
-                    detectedColo = colo
-                    _stats.value = _stats.value.copy(colo = colo)
+                    operationMutex.withLock {
+                        ensureActive()
+                        if (_status.value is TunnelStatus.Up) {
+                            detectedColo = colo
+                            _stats.value = _stats.value.copy(colo = colo)
+                        }
+                    }
                     break
                 }
                 delay(2_000)

@@ -1,16 +1,19 @@
 package ru.larp.desktop
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ToggleState { OFF, CHECKING, CONNECTING, ON }
 
@@ -38,6 +41,7 @@ class LarpViewModel(
     val scope: CoroutineScope,
     val profileStore: ProfileStore = ProfileStore(),
     val serviceTunnel: ServiceTunnel = ServiceTunnel(scope),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
     val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
@@ -70,7 +74,9 @@ class LarpViewModel(
 
     private var scanJob: Job? = null
     private var watchdogJob: Job? = null
-    private var connectJob: Job? = null
+    private val commands = TunnelCommandQueue(scope)
+    private var commandGeneration = 0L
+    private var requestedUp: Boolean? = null
     @Volatile private var currentEndpoint: String? = null
     private var currentRole: String = Roles.random()
 
@@ -78,28 +84,8 @@ class LarpViewModel(
         // Подписка на статус службы
         scope.launch {
             serviceTunnel.status.collectLatest { tunnelStatus ->
-                when (tunnelStatus) {
-                    is TunnelStatus.Up -> {
-                        _toggleState.value = ToggleState.ON
-                        _errorMessage.value = null
-                        startWatchdog()
-                    }
-                    is TunnelStatus.Connecting -> {
-                        if (_toggleState.value != ToggleState.CHECKING) {
-                            _toggleState.value = ToggleState.CONNECTING
-                        }
-                    }
-                    is TunnelStatus.Down -> {
-                        _toggleState.value = ToggleState.OFF
-                        watchdogJob?.cancel()
-                    }
-                    is TunnelStatus.Failed -> {
-                        _toggleState.value = ToggleState.OFF
-                        watchdogJob?.cancel()
-                        _errorMessage.value = tunnelStatus.error
-                        _importStatus.value = ImportStatus.Error(tunnelStatus.error)
-                    }
-                }
+                // Статус старой остановки не должен сбивать уже запрошенный start.
+                if (requestedUp == null) applyTunnelStatus(tunnelStatus)
             }
         }
 
@@ -135,23 +121,60 @@ class LarpViewModel(
     }
 
     fun onToggle() {
-        val current = _toggleState.value
-        if (current == ToggleState.ON || current == ToggleState.CONNECTING || current == ToggleState.CHECKING) {
-            _toggleState.value = ToggleState.OFF
-            watchdogJob?.cancel()
-            scope.launch {
-                // сначала гасим идущую попытку подключения, иначе disconnect() упрётся в busy
-                connectJob?.cancelAndJoin()
-                serviceTunnel.disconnect()
-            }
+        val wantsUp = requestedUp ?: (_toggleState.value != ToggleState.OFF)
+        if (wantsUp) {
+            stopConnection()
         } else {
             startConnection()
         }
     }
 
+    private fun applyTunnelStatus(tunnelStatus: TunnelStatus) {
+        when (tunnelStatus) {
+            is TunnelStatus.Up -> {
+                _toggleState.value = ToggleState.ON
+                _errorMessage.value = null
+                startWatchdog()
+            }
+            is TunnelStatus.Connecting -> _toggleState.value = ToggleState.CONNECTING
+            is TunnelStatus.Down -> {
+                _toggleState.value = ToggleState.OFF
+                watchdogJob?.cancel()
+            }
+            is TunnelStatus.Failed -> {
+                _toggleState.value = ToggleState.OFF
+                watchdogJob?.cancel()
+                _errorMessage.value = tunnelStatus.error
+                _importStatus.value = ImportStatus.Error(tunnelStatus.error)
+            }
+        }
+    }
+
+    private fun submitCommand(up: Boolean, action: suspend () -> Unit) {
+        requestedUp = up
+        val generation = ++commandGeneration
+        watchdogJob?.cancel()
+        _toggleState.value = if (up) ToggleState.CHECKING else ToggleState.OFF
+        commands.replace {
+            try {
+                action()
+            } finally {
+                if (generation == commandGeneration) {
+                    requestedUp = null
+                    applyTunnelStatus(serviceTunnel.status.value)
+                }
+            }
+        }
+    }
+
+    private fun stopConnection() = submitCommand(up = false) {
+        // Начатую остановку нельзя бросить при следующем клике на тумблер.
+        withContext(NonCancellable) { serviceTunnel.disconnect() }
+    }
+
     private fun startWatchdog() {
         watchdogJob?.cancel()
-        watchdogJob = scope.launch(Dispatchers.IO) {
+        watchdogJob = scope.launch(ioDispatcher) {
             delay(4_000)
 
             var lastRx = _stats.value.downKb
@@ -185,8 +208,14 @@ class LarpViewModel(
                     // Дата-канал не отвечает — переподключаемся, пропуская текущий эндпоинт
                     val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
                     if (active?.source == WarpRegistrar.AUTO_SOURCE) {
-                        _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
-                        startConnection(skipEndpoint = currentEndpoint)
+                        // Очередь команд принадлежит UI; старый watchdog не должен
+                        // оживлять туннель после пользовательского отключения.
+                        scope.launch {
+                            if (requestedUp == null && _toggleState.value == ToggleState.ON) {
+                                _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
+                                startConnection(skipEndpoint = currentEndpoint)
+                            }
+                        }
                         break
                     }
                 }
@@ -195,10 +224,7 @@ class LarpViewModel(
     }
 
     private fun startConnection(skipEndpoint: String? = null) {
-        watchdogJob?.cancel()
-        connectJob?.cancel()
-        connectJob = scope.launch {
-            _toggleState.value = ToggleState.CHECKING
+        submitCommand(up = true) {
             _importStatus.value = null
             if (skipEndpoint == null) _errorMessage.value = null
             currentRole = Roles.random()
@@ -208,10 +234,11 @@ class LarpViewModel(
             if (active == null) {
                 active = runCatching { profileStore.ensureDefaultProfile() }.getOrNull()
             }
+            kotlin.coroutines.coroutineContext.ensureActive()
             if (active == null) {
                 _toggleState.value = ToggleState.OFF
                 _importStatus.value = ImportStatus.Error("Не удалось получить профиль WARP")
-                return@launch
+                return@submitCommand
             }
 
             val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
@@ -275,7 +302,7 @@ class LarpViewModel(
             val wasActive = activeProfileId.value == id
             profileStore.removeProfile(id)
             if (wasActive && _toggleState.value == ToggleState.ON) {
-                serviceTunnel.disconnect()
+                stopConnection()
             }
         }
     }
@@ -343,7 +370,7 @@ class LarpViewModel(
 
     fun startEndpointScan() {
         scanJob?.cancel()
-        scanJob = scope.launch(Dispatchers.IO) {
+        scanJob = scope.launch(ioDispatcher) {
             val candidates = WarpEndpoints.CANDIDATES
             _scanState.value = ScanState(
                 running = true,
