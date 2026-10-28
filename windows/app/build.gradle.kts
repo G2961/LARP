@@ -26,6 +26,12 @@ dependencies {
     testImplementation("io.mockk:mockk:1.14.2")
 }
 
+tasks.test {
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
+}
+
 compose.desktop {
     application {
         mainClass = "ru.larp.desktop.MainKt"
