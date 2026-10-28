@@ -2,6 +2,8 @@ package ru.larp.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,6 +36,8 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun TopBar(onOpenSettings: () -> Unit) {
     var showHelpDialog by remember { mutableStateOf(false) }
+    val helpInteraction = remember { MutableInteractionSource() }
+    val helpHovered by helpInteraction.collectIsHoveredAsState()
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -51,20 +56,25 @@ fun TopBar(onOpenSettings: () -> Unit) {
             )
         }
         Row(
-            modifier = Modifier.padding(top = 6.dp),
+            modifier = Modifier.padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = "?",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.SansSerif,
-                color = TextPrimary,
+                color = if (helpHovered) TextPrimary else TextDim,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable { showHelpDialog = true }
-                    .padding(horizontal = 4.dp),
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (helpHovered) Color(0x1FFFFFFF) else Color.Transparent)
+                    .clickable(
+                        interactionSource = helpInteraction,
+                        indication = null,
+                        onClick = { showHelpDialog = true },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
             Burger(onClick = onOpenSettings)
         }
@@ -75,7 +85,7 @@ fun TopBar(onOpenSettings: () -> Unit) {
             onDismissRequest = { showHelpDialog = false },
             containerColor = Sheet,
             title = {
-                Text("LARP ${System.getProperty("larp.version", "dev")}", fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text("LARP", fontWeight = FontWeight.Bold, color = TextPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -105,20 +115,38 @@ fun TopBar(onOpenSettings: () -> Unit) {
 
 @Composable
 private fun Burger(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val lineColor = if (isHovered) TextPrimary else TextDim
+    val bg = if (isHovered) Color(0x1FFFFFFF) else Color.Transparent
+
     Box(
         modifier = Modifier
-            .width(28.dp)
-            .height(20.dp)
-            .clickable(onClick = onClick),
-    ) {
-        listOf(0.dp, 9.dp, 18.dp).forEach { y ->
-            Box(
-                Modifier
-                    .offset(y = y)
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(TextPrimary),
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
             )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(24.dp)
+                .height(16.dp),
+        ) {
+            listOf(0.dp, 7.dp, 14.dp).forEach { y ->
+                Box(
+                    Modifier
+                        .offset(y = y)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(lineColor),
+                )
+            }
         }
     }
 }

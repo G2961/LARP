@@ -10,6 +10,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,7 +117,7 @@ fun SettingsScreen(viewModel: LarpViewModel, onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 20.dp)
-                .padding(top = 16.dp, bottom = 20.dp),
+                .padding(top = 10.dp, bottom = 20.dp),
         ) {
             HeaderBar(onBack = onBack, onAdd = ::openAddDialog)
 
@@ -409,6 +411,12 @@ private fun pickConfigFile(): Pair<String, String>? = runCatching {
 
 @Composable
 private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
+    val backInteraction = remember { MutableInteractionSource() }
+    val backHovered by backInteraction.collectIsHoveredAsState()
+
+    val addInteraction = remember { MutableInteractionSource() }
+    val addHovered by addInteraction.collectIsHoveredAsState()
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -418,15 +426,19 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(SettingsPalette.TopBarButtonBg)
-                .clickable(onClick = onBack),
+                .background(if (backHovered) Color(0xFF353B47) else SettingsPalette.TopBarButtonBg)
+                .clickable(
+                    interactionSource = backInteraction,
+                    indication = null,
+                    onClick = onBack,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Назад",
-                tint = SettingsPalette.TextPrimary,
-                modifier = Modifier.size(22.dp),
+                tint = if (backHovered) Color.White else SettingsPalette.TextPrimary,
+                modifier = Modifier.size(20.dp),
             )
         }
         Text(
@@ -441,8 +453,12 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(20.dp))
-                .background(SettingsPalette.TopBarButtonBg)
-                .clickable(onClick = onAdd)
+                .background(if (addHovered) Color(0xFF353B47) else SettingsPalette.TopBarButtonBg)
+                .clickable(
+                    interactionSource = addInteraction,
+                    indication = null,
+                    onClick = onAdd,
+                )
                 .padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -450,14 +466,14 @@ private fun HeaderBar(onBack: () -> Unit, onAdd: () -> Unit) {
             Icon(
                 imageVector = Icons.Default.Add,
                 contentDescription = null,
-                tint = SettingsPalette.TopBarButtonText,
+                tint = if (addHovered) Color.White else SettingsPalette.TopBarButtonText,
                 modifier = Modifier.size(18.dp),
             )
             Text(
                 text = "Добавить",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = SettingsPalette.TopBarButtonText,
+                color = if (addHovered) Color.White else SettingsPalette.TopBarButtonText,
             )
         }
     }

@@ -68,7 +68,7 @@ fun MainScreen(viewModel: LarpViewModel, onOpenSettings: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = 22.dp)
-                .padding(top = 16.dp, bottom = 20.dp)
+                .padding(top = 10.dp, bottom = 20.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             TopBar(onOpenSettings = onOpenSettings)

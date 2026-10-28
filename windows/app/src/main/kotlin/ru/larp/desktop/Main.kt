@@ -13,7 +13,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 
@@ -23,41 +25,60 @@ private sealed interface Screen {
 }
 
 fun main() = application {
+    val windowState = rememberWindowState(width = 440.dp, height = 760.dp)
     Window(
         onCloseRequest = ::exitApplication,
-        title = "LARP ${System.getProperty("larp.version", "dev")}",
-        state = rememberWindowState(width = 440.dp, height = 760.dp),
+        title = "LARP",
+        state = windowState,
+        undecorated = true,
     ) {
         LarpTheme {
-            App()
+            App(
+                windowState = windowState,
+                onClose = ::exitApplication,
+            )
         }
     }
 }
 
 @Composable
-fun App() {
+fun FrameWindowScope.App(
+    windowState: WindowState,
+    onClose: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val viewModel = remember { LarpViewModel(scope) }
     var currentScreen by remember { mutableStateOf<Screen>(Screen.Main) }
 
-    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
-        Crossfade(
-            targetState = currentScreen,
-            animationSpec = tween(durationMillis = 200),
-            label = "screen_transition",
-        ) { screen ->
-            when (screen) {
-                is Screen.Main -> {
-                    MainScreen(
-                        viewModel = viewModel,
-                        onOpenSettings = { currentScreen = Screen.Settings },
-                    )
-                }
-                is Screen.Settings -> {
-                    SettingsScreen(
-                        viewModel = viewModel,
-                        onBack = { currentScreen = Screen.Main },
-                    )
+    val titleBarBg = when (currentScreen) {
+        is Screen.Main -> Bg
+        is Screen.Settings -> SettingsPalette.ScreenBg
+    }
+
+    WindowFrame(
+        windowState = windowState,
+        titleBarBg = titleBarBg,
+        onClose = onClose,
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(titleBarBg)) {
+            Crossfade(
+                targetState = currentScreen,
+                animationSpec = tween(durationMillis = 200),
+                label = "screen_transition",
+            ) { screen ->
+                when (screen) {
+                    is Screen.Main -> {
+                        MainScreen(
+                            viewModel = viewModel,
+                            onOpenSettings = { currentScreen = Screen.Settings },
+                        )
+                    }
+                    is Screen.Settings -> {
+                        SettingsScreen(
+                            viewModel = viewModel,
+                            onBack = { currentScreen = Screen.Main },
+                        )
+                    }
                 }
             }
         }
