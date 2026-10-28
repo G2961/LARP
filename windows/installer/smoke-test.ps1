@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedVersion
+    [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+    [string]$ExpectedSignerThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,17 @@ $profileSentinel = Join-Path $profileDirectory 'installer-test.json'
 [IO.File]::WriteAllText($profileSentinel, '{"synthetic":true}')
 $uninstallKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{645FAEB1-C95A-426C-A716-EE69474034D4}_is1'
 
+function AssertSignature([string]$Path) {
+    if (-not $ExpectedSignerThumbprint) { return } # PR builds are unsigned and never published.
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint) {
+        throw "Invalid signature or unexpected signer: $Path"
+    }
+    if (-not $signature.TimeStamperCertificate) { throw "Missing trusted timestamp: $Path" }
+    & $env:LARP_SIGNTOOL verify /pa /v $Path
+    if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed: $Path" }
+}
+
 function AssertInstallation {
     $registration = Get-ItemProperty -LiteralPath $uninstallKey
     if ($registration.DisplayVersion -ne $ExpectedVersion) { throw 'Incorrect installed version.' }
@@ -23,6 +35,7 @@ function AssertInstallation {
     if (Test-Path -LiteralPath (Join-Path $installDirectory 'unins001.exe')) { throw 'Reinstall created a second installation.' }
     $launcherConfig = Get-Content -LiteralPath (Join-Path $installDirectory 'app\LARP.cfg') -Raw
     if (-not $launcherConfig.Contains("-Dlarp.version=$ExpectedVersion")) { throw 'Launcher does not expose the release version.' }
+    AssertSignature (Join-Path $installDirectory 'unins000.exe')
 }
 
 function InvokeInstaller([string]$Path, [string]$Arguments) {
@@ -30,6 +43,24 @@ function InvokeInstaller([string]$Path, [string]$Arguments) {
     if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode)" }
 }
 
+AssertSignature (Resolve-Path $InstallerPath).Path
+if ($ExpectedSignerThumbprint) {
+    # Verify that modifying the signed payload is detected; never execute this copy.
+    $tamperedPath = Join-Path $env:RUNNER_TEMP 'larp-tampered-setup.exe'
+    Copy-Item -LiteralPath $InstallerPath -Destination $tamperedPath
+    $stream = [IO.File]::Open($tamperedPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+    try {
+        $stream.Position = [long]($stream.Length / 2)
+        $byte = $stream.ReadByte()
+        $stream.Position -= 1
+        $stream.WriteByte($byte -bxor 1)
+    } finally { $stream.Dispose() }
+    if ((Get-AuthenticodeSignature -LiteralPath $tamperedPath).Status -ne 'HashMismatch') {
+        throw 'Signature verification did not detect installer payload tampering.'
+    }
+    Remove-Item -LiteralPath $tamperedPath
+    Write-Output 'Installer signature, expected publisher, timestamp and tamper detection OK (runner-only trust).'
+}
 InvokeInstaller (Resolve-Path $InstallerPath).Path "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDirectory`" /LOG=`"$env:RUNNER_TEMP\larp-install.log`""
 foreach ($file in @('LARP.exe', 'runtime\bin\server\jvm.dll', 'tunnel\larp-helper.exe', 'tunnel\tunnel.dll', 'tunnel\wintun.dll', 'unins000.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $installDirectory $file))) { throw "Missing installed file: $file" }

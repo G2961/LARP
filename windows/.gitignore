@@ -3,3 +3,5 @@ app/build/
 *.exe
 *.dll
 dist/
+*.pfx
+*.p12

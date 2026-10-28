@@ -2,6 +2,9 @@ name: Windows Build
 
 on:
   workflow_call:
+    secrets:
+      WINDOWS_TEST_SIGNING_BUNDLE:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -37,6 +40,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: 'stable'
+          cache-dependency-path: windows/helper/go.sum
 
       - name: Resolve helper modules
         working-directory: windows/helper
@@ -113,6 +117,13 @@ jobs:
             Copy-Item -LiteralPath $source -Destination "$package\tunnel" -Force
           }
 
+      - name: Prepare test signing certificate (runner only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          SIGNING_BUNDLE: ${{ secrets.WINDOWS_TEST_SIGNING_BUNDLE }}
+        run: .\windows\installer\prepare-test-signing.ps1
+
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -124,14 +135,21 @@ jobs:
           }
           $version = (Get-Content version.properties -Raw | ConvertFrom-StringData).versionName
           $package = (Resolve-Path 'windows\app\build\compose\binaries\main\app\LARP').Path
-          & $compiler "/DAppVersion=$version" "/DPackageRoot=$package" 'windows\installer\larp.iss'
+          $arguments = @("/DAppVersion=$version", "/DPackageRoot=$package")
+          if ($env:LARP_SIGNING_THUMBPRINT) {
+            # Inno signs both Setup and its embedded uninstaller. $q/$f are Inno placeholders.
+            $signCommand = '$q' + $env:LARP_SIGNTOOL + '$q sign /sha1 ' + $env:LARP_SIGNING_THUMBPRINT +
+              ' /s My /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /d $qLARP (test signature)$q $f'
+            $arguments += '/DEnableSigning=1', "/Slarp=$signCommand"
+          }
+          & $compiler @arguments 'windows\installer\larp.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed' }
 
       - name: Test install, update and uninstall (runner only)
         shell: pwsh
         run: |
           $version = (Get-Content version.properties -Raw | ConvertFrom-StringData).versionName
-          .\windows\installer\smoke-test.ps1 -InstallerPath .\windows\dist\LARP-Setup.exe -ExpectedVersion $version
+          .\windows\installer\smoke-test.ps1 -InstallerPath .\windows\dist\LARP-Setup.exe -ExpectedVersion $version -ExpectedSignerThumbprint $env:LARP_SIGNING_THUMBPRINT
 
       - name: Archive package
         shell: pwsh
@@ -146,5 +164,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete windows-latest --yes --cleanup-tag 2>$null
-          gh release create windows-latest "windows/LARP-windows.zip" "windows/dist/LARP-Setup.exe" --latest=false --title "LARP для Windows (последняя сборка)" --notes "Автоматическая сборка из main. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          gh release create windows-latest "windows/LARP-windows.zip" "windows/dist/LARP-Setup.exe" "windows/dist/LARP-test-signing.cer" --latest=false --title "LARP для Windows (последняя сборка)" --notes "Автоматическая сборка из main. Установщик и деинсталлятор имеют тестовую самоподписанную Authenticode-подпись (не доверенную публичным CA). Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
           if ($LASTEXITCODE -ne 0) { throw 'Windows release publication failed' }
+
+      - name: Remove test signing keys and runner-only trust
+        if: always() && env.LARP_SIGNING_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          foreach ($store in @('My', 'Root', 'TrustedPublisher')) {
+            $path = "Cert:\CurrentUser\$store\$env:LARP_SIGNING_THUMBPRINT"
+            if (Test-Path -LiteralPath $path) {
+              if ($store -eq 'My') { Remove-Item -LiteralPath $path -DeleteKey }
+              else { Remove-Item -LiteralPath $path }
+            }
+          }

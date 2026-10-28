@@ -60,7 +60,8 @@ jobs:
           echo "$SIGNATURE"
           keytool -exportcert -keystore android/keystore/larp.jks -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/larp-signing.der"
           EXPECTED_CERT=$(sha256sum "$RUNNER_TEMP/larp-signing.der" | cut -d ' ' -f 1)
-          echo "$SIGNATURE" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT"
+          # Build-tools versions use either "Signer #1" or "V2 Signer" as the label.
+          echo "$SIGNATURE" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
           BADGING=$("$BUILD_TOOLS/aapt" dump badging android/app/build/outputs/apk/release/app-release.apk)
           VERSION=$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')
           CODE=$(sed -n 's/^androidVersionCode=//p' version.properties | tr -d '\r')

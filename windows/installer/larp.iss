@@ -27,6 +27,10 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\LARP.exe
 SetupLogging=yes
+#ifdef EnableSigning
+SignTool=larp
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
