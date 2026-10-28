@@ -118,6 +118,7 @@ jobs:
           }
 
       - name: Prepare test signing certificate (runner only)
+        timeout-minutes: 2
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
@@ -125,6 +126,7 @@ jobs:
         run: .\windows\installer\prepare-test-signing.ps1
 
       - name: Build Windows installer
+        timeout-minutes: 6
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -172,9 +174,10 @@ jobs:
         shell: pwsh
         run: |
           foreach ($store in @('My', 'Root', 'TrustedPublisher')) {
-            $path = "Cert:\CurrentUser\$store\$env:LARP_SIGNING_THUMBPRINT"
+            $location = if ($store -eq 'My') { 'CurrentUser' } else { 'LocalMachine' }
+            $path = "Cert:\$location\$store\$env:LARP_SIGNING_THUMBPRINT"
             if (Test-Path -LiteralPath $path) {
-              if ($store -eq 'My') { Remove-Item -LiteralPath $path -DeleteKey }
-              else { Remove-Item -LiteralPath $path }
+              if ($store -eq 'My') { Remove-Item -LiteralPath $path -DeleteKey -Confirm:$false }
+              else { Remove-Item -LiteralPath $path -Confirm:$false }
             }
           }
