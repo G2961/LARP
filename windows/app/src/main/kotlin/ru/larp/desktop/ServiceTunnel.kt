@@ -119,7 +119,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                 }
                 if (winner == null) {
                     stopService()
-                    failure = "Нет ответа от узла WARP (handshake не пришёл ни на одном из портов). Возможно, UDP режется провайдером."
+                    failure = "Нет ответа от VPN-узла (handshake не пришёл). Возможно, UDP блокируется провайдером."
                 }
             } catch (t: kotlinx.coroutines.CancellationException) {
                 throw t
@@ -333,25 +333,26 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
     }
 
-    private fun fetchColo(): String? = runCatching {
+    private fun fetchTrace(): String? = runCatching {
         val conn = java.net.URI("https://1.1.1.1/cdn-cgi/trace").toURL().openConnection() as java.net.HttpURLConnection
-        conn.connectTimeout = 3_000
-        conn.readTimeout = 3_000
-        conn.requestMethod = "GET"
-        if (conn.responseCode in 200..299) {
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
-        } else null
-    }.getOrNull()
-
-    suspend fun isDataChannelAlive(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val conn = java.net.URI("https://1.1.1.1/cdn-cgi/trace").toURL().openConnection() as java.net.HttpURLConnection
+        try {
             conn.connectTimeout = 3_000
             conn.readTimeout = 3_000
             conn.requestMethod = "GET"
-            conn.responseCode in 200..299
-        }.getOrDefault(false)
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else null
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun fetchColo(): String? = fetchTrace()?.let { text ->
+        Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
+    }
+
+    suspend fun isDataChannelAlive(): Boolean = withContext(Dispatchers.IO) {
+        fetchTrace() != null
     }
 
     suspend fun probeCandidate(endpoint: String): EndpointProbe = withContext(Dispatchers.IO) {
@@ -382,6 +383,8 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             } else {
                 EndpointProbe(endpoint, reachable = false, latencyMs = 0L, error = "нет ответа")
             }
+        } catch (t: kotlinx.coroutines.CancellationException) {
+            throw t
         } catch (t: Throwable) {
             EndpointProbe(endpoint, reachable = false, latencyMs = 0L, error = t.message ?: "ошибка сети")
         }
@@ -448,10 +451,6 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         val text = shell.inputStream.bufferedReader().readText()
         return Output(shell.exitValue(), text)
     }
-
-    private fun runElevatedText(path: String): String = runCatching {
-        Files.readString(Paths.get(path))
-    }.getOrDefault("")
 
     private fun readTextTail(path: Path, lines: Int): String = runCatching {
         Files.readAllLines(path).takeLast(lines).joinToString("\n")

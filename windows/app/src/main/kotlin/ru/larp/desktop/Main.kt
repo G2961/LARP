@@ -25,7 +25,7 @@ private sealed interface Screen {
 fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
-        title = "LARP",
+        title = "LARP ${System.getProperty("larp.version", "dev")}",
         state = rememberWindowState(width = 440.dp, height = 760.dp),
     ) {
         LarpTheme {

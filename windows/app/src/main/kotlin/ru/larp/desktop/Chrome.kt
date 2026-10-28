@@ -75,7 +75,7 @@ fun TopBar(onOpenSettings: () -> Unit) {
             onDismissRequest = { showHelpDialog = false },
             containerColor = Sheet,
             title = {
-                Text("О приложении LARP", fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text("LARP ${System.getProperty("larp.version", "dev")}", fontWeight = FontWeight.Bold, color = TextPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

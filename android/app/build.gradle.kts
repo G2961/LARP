@@ -1,7 +1,13 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+val releaseVersion = Properties().apply {
+    rootProject.file("../version.properties").inputStream().use { load(it) }
 }
 
 android {
@@ -23,11 +29,10 @@ android {
         applicationId = "ru.larp.warp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = releaseVersion.getProperty("androidVersionCode").toInt()
+        versionName = releaseVersion.getProperty("versionName")
 
-        // AmneziaWG:exterternalNativeBuild собирает .so под эти ABI.
-        // AAR уже содержит все 4, но укажем явно для совместимости.
+        // Предсобранный AmneziaWG AAR содержит нативное ядро для всех четырёх ABI.
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         }
@@ -69,6 +74,10 @@ android {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    testLogging { events("passed", "skipped", "failed") }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -87,7 +96,6 @@ dependencies {
     // AmneziaWG VPN-движок: Go-ядро (.so под все ABI) + Java-обвязка (GoBackend/Config/Tunnel).
     // Собран отдельно из amnezia-vpn/amneziawg-android (см. ../awg-upstream).
     implementation(files("libs/tunnel-release.aar"))
-    implementation(files("libs/larp-masque.aar"))
     // Транзитивные зависимости tunnel-модуля:
     implementation("androidx.annotation:annotation:1.7.1")
     implementation("androidx.collection:collection:1.4.0")

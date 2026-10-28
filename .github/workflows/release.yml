@@ -1,0 +1,70 @@
+name: LARP Windows + Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'windows/**'
+      - 'version.properties'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'windows/**'
+      - 'version.properties'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/android.yml'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: larp-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+  android:
+    uses: ./.github/workflows/android.yml
+  publish:
+    needs: [windows, android]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish one versioned release for both platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo 'Invalid release version'; exit 1; }
+          TAG="v$VERSION"
+          # Versioned releases are immutable. Later builds still update the two latest releases.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
+              echo "$TAG is an incomplete draft; inspect it before retrying publication."
+              exit 1
+            fi
+            echo "$TAG already exists; preserving the published versioned release."
+            exit 0
+          fi
+          for tag in windows-latest android-latest; do
+            gh release view "$tag" --json body --jq .body | grep -F '${{ github.sha }}'
+          done
+          mkdir release-assets
+          gh release download windows-latest --pattern LARP-Setup.exe --pattern LARP-windows.zip --dir release-assets
+          gh release download android-latest --pattern LARP-release.apk --dir release-assets
+          mv release-assets/LARP-Setup.exe "release-assets/LARP-$VERSION-Setup.exe"
+          mv release-assets/LARP-release.apk "release-assets/LARP-$VERSION.apk"
+          (cd release-assets && sha256sum *.exe *.apk *.zip > SHA256SUMS.txt)
+          gh release create "$TAG" release-assets/* --target '${{ github.sha }}' --draft --latest=false \
+            --title "LARP $VERSION — Windows и Android" \
+            --notes "Windows: установщик EXE и portable ZIP со встроенной Java. Android: подписанный APK (совместим с прежней подписью). Windows-установщик пока без Authenticode-подписи. Коммит: ${{ github.sha }}. [Проверки и сборка](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          # Publish only after every asset has uploaded successfully.
+          gh release edit "$TAG" --draft=false --latest

@@ -46,7 +46,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.larp.warp.ui.theme.Accent
-import ru.larp.warp.ui.theme.BarTrack
 import ru.larp.warp.ui.theme.Bg
 import ru.larp.warp.ui.theme.Card
 import ru.larp.warp.ui.theme.TabularNumbers

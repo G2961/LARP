@@ -1,12 +1,10 @@
 name: MASQUE AAR
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'masque-go/**'
-      - '.github/workflows/masque-aar.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -65,8 +63,11 @@ jobs:
           gomobile init
           gomobile bind -target=android/arm64 -androidapi 24 -javapkg ru.larp.warp.masque -o larp-masque.aar .
 
-      - name: Upload AAR
-        uses: actions/upload-artifact@v4
-        with:
-          name: larp-masque-aar
-          path: masque-go/larp-masque.aar
+      - name: Publish experimental AAR (not part of LARP 1.0)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view masque-experimental >/dev/null 2>&1 || \
+            gh release create masque-experimental --prerelease --latest=false --title "MASQUE experiment" --notes "Experimental Go module; not included in the LARP app."
+          gh release upload masque-experimental masque-go/larp-masque.aar --clobber

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     kotlin("jvm") version "2.1.21"
     kotlin("plugin.compose") version "2.1.21"
@@ -32,13 +34,19 @@ tasks.test {
     }
 }
 
+val releaseVersion = Properties().apply {
+    rootProject.file("../version.properties").inputStream().use { load(it) }
+}
+version = releaseVersion.getProperty("versionName")
+
 compose.desktop {
     application {
         mainClass = "ru.larp.desktop.MainKt"
+        jvmArgs("-Dlarp.version=${project.version}")
 
         nativeDistributions {
             packageName = "LARP"
-            packageVersion = "1.0.0"
+            packageVersion = releaseVersion.getProperty("windowsPackageVersion")
             windows {
                 menu = true
                 dirChooser = false

@@ -1,9 +1,7 @@
 name: Android CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -36,10 +34,6 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Build debug APK
-        working-directory: android
-        run: ./gradlew :app:assembleDebug --no-daemon
-
       - name: Run unit tests
         working-directory: android
         run: ./gradlew :app:testDebugUnitTest --no-daemon
@@ -48,9 +42,35 @@ jobs:
         working-directory: android
         run: ./gradlew :app:assembleRelease --no-daemon
 
+      - name: Verify release APK contents and signature
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          path = Path('android/app/build/outputs/apk/release/app-release.apk')
+          with zipfile.ZipFile(path) as apk:
+              names = set(apk.namelist())
+              for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'):
+                  assert f'lib/{abi}/libwg-go.so' in names, f'Missing AmneziaWG engine for {abi}'
+              assert not any('libgojni.so' in name for name in names), 'Disabled MASQUE runtime was packaged'
+          print('APK contains AmneziaWG for all four ABIs and no MASQUE runtime.')
+          PY
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          SIGNATURE=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk)
+          echo "$SIGNATURE"
+          keytool -exportcert -keystore android/keystore/larp.jks -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/larp-signing.der"
+          EXPECTED_CERT=$(sha256sum "$RUNNER_TEMP/larp-signing.der" | cut -d ' ' -f 1)
+          echo "$SIGNATURE" | grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT"
+          BADGING=$("$BUILD_TOOLS/aapt" dump badging android/app/build/outputs/apk/release/app-release.apk)
+          VERSION=$(sed -n 's/^versionName=//p' version.properties | tr -d '\r')
+          CODE=$(sed -n 's/^androidVersionCode=//p' version.properties | tr -d '\r')
+          [[ "$BADGING" == *"name='ru.larp.warp'"* ]]
+          [[ "$BADGING" == *"versionName='$VERSION'"* ]]
+          [[ "$BADGING" == *"versionCode='$CODE'"* ]]
+          echo "$BADGING" | grep '^package:'
+
       - name: Prepare release assets
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk LARP-debug.apk
           cp android/app/build/outputs/apk/release/app-release.apk LARP-release.apk
 
       - name: Publish Android release
@@ -59,6 +79,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete android-latest --yes --cleanup-tag || true
-          gh release create android-latest LARP-debug.apk LARP-release.apk \
+          gh release create android-latest LARP-release.apk --latest=false \
             --title "LARP для Android (последняя сборка)" \
             --notes "Автоматическая сборка. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"

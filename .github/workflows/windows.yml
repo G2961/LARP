@@ -1,11 +1,7 @@
 name: Windows Build
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'windows/**'
-      - '.github/workflows/windows.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -44,7 +40,11 @@ jobs:
 
       - name: Resolve helper modules
         working-directory: windows/helper
-        run: go mod tidy
+        run: go mod download
+
+      - name: Run helper regression tests
+        working-directory: windows/helper
+        run: go test -v -count=1 ./...
 
       - name: Build helper (larp-helper.exe)
         working-directory: windows/helper
@@ -102,15 +102,36 @@ jobs:
         run: .\gradlew.bat :app:createDistributable --console=plain --no-daemon
 
       - name: Assemble package with helper and engine assets
-        shell: cmd
+        shell: pwsh
         working-directory: windows
         run: |
-          set PKG=app\build\compose\binaries\main\app\LARP
-          if not exist "%PKG%\tunnel" mkdir "%PKG%\tunnel"
-          copy /y helper\larp-helper.exe "%PKG%\tunnel\"
-          if exist engine-assets\tunnel.dll copy /y engine-assets\tunnel.dll "%PKG%\tunnel\"
-          if exist engine-assets\wintun.dll copy /y engine-assets\wintun.dll "%PKG%\tunnel\"
-          dir "%PKG%"
+          $ErrorActionPreference = 'Stop'
+          $package = 'app\build\compose\binaries\main\app\LARP'
+          New-Item -ItemType Directory -Force -Path "$package\tunnel" | Out-Null
+          foreach ($source in @('helper\larp-helper.exe', 'engine-assets\tunnel.dll', 'engine-assets\wintun.dll')) {
+            if (-not (Test-Path -LiteralPath $source)) { throw "Missing engine asset: $source" }
+            Copy-Item -LiteralPath $source -Destination "$package\tunnel" -Force
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup' }
+          }
+          $version = (Get-Content version.properties -Raw | ConvertFrom-StringData).versionName
+          $package = (Resolve-Path 'windows\app\build\compose\binaries\main\app\LARP').Path
+          & $compiler "/DAppVersion=$version" "/DPackageRoot=$package" 'windows\installer\larp.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed' }
+
+      - name: Test install, update and uninstall (runner only)
+        shell: pwsh
+        run: |
+          $version = (Get-Content version.properties -Raw | ConvertFrom-StringData).versionName
+          .\windows\installer\smoke-test.ps1 -InstallerPath .\windows\dist\LARP-Setup.exe -ExpectedVersion $version
 
       - name: Archive package
         shell: pwsh
@@ -119,10 +140,11 @@ jobs:
           Compress-Archive -Path "app\build\compose\binaries\main\app\LARP" -DestinationPath "LARP-windows.zip" -Force
 
       - name: Publish Windows release
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete windows-latest --yes --cleanup-tag 2>$null
-          gh release create windows-latest "windows/LARP-windows.zip" --title "LARP для Windows (последняя сборка)" --notes "Автоматическая сборка из main. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          gh release create windows-latest "windows/LARP-windows.zip" "windows/dist/LARP-Setup.exe" --latest=false --title "LARP для Windows (последняя сборка)" --notes "Автоматическая сборка из main. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release publication failed' }

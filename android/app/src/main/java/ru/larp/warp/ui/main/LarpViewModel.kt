@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,21 +23,12 @@ import ru.larp.warp.data.WarpEndpoints
 import ru.larp.warp.data.WarpRegistrar
 import ru.larp.warp.tunnel.EndpointProbe
 import ru.larp.warp.tunnel.LarpTunnelManager
-import ru.larp.warp.tunnel.MasqueManager
-import ru.larp.warp.tunnel.RealStats
 import ru.larp.warp.tunnel.TunnelStatus
 
 enum class ToggleState { OFF, CHECKING, CONNECTING, ON }
 
-data class MaskMode(
-    val name: String,
-    val description: String,
-    val roles: List<String>,
-)
-
 data class LarpStats(
     val role: String = "—",
-    val believabilityPct: Int = 0,
     val downKb: Float = 0f,
     val upKb: Float = 0f,
     val endpoint: String = "—",
@@ -48,11 +38,6 @@ data class LarpStats(
 sealed interface ImportStatus {
     data class Ok(val message: String) : ImportStatus
     data class Error(val message: String) : ImportStatus
-}
-
-sealed interface UserNotice {
-    data class Error(val text: String) : UserNotice
-    data class Info(val text: String) : UserNotice
 }
 
 /** Прогресс сканера эндпоинтов. */
@@ -65,11 +50,8 @@ data class ScanState(
 
 class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
-    val modes: List<MaskMode> = buildModes()
-
     private val profileStore = ProfileStore(app)
     private val tunnelManager = LarpTunnelManager.getInstance(app)
-    private val masqueManager = MasqueManager(app)
 
     val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -89,30 +71,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val warpDnsCustom: StateFlow<String> = profileStore.warpDnsCustomFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
-    /** JSON конфига MASQUE-устройства (null — не зарегистрировано). */
-    val masqueConfig: StateFlow<String?> = profileStore.masqueConfigFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    /** true — основной туннель через MASQUE, false — AmneziaWG. */
-    val masqueProtocol: StateFlow<Boolean> = profileStore.masqueProtocolFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    /** Подменный SNI / endpoint / TCP-fallback для MASQUE (обход DPI). */
-    val masqueSni: StateFlow<String?> = profileStore.masqueSniFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val masqueEndpoint: StateFlow<String?> = profileStore.masqueEndpointFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val masqueHttp2: StateFlow<Boolean> = profileStore.masqueHttp2Flow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
     private val _scanState = MutableStateFlow(ScanState())
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
     private var pendingScan = false
-    private var pendingMasqueStart = false
-
-    private val _modeIndex = MutableStateFlow(0)
-    val modeIndex: StateFlow<Int> = _modeIndex.asStateFlow()
 
     private val _importStatus = MutableStateFlow<ImportStatus?>(null)
     val importStatus: StateFlow<ImportStatus?> = _importStatus.asStateFlow()
@@ -134,11 +96,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val vpnPermissionRequest: SharedFlow<Intent> = _vpnPermissionRequest.asSharedFlow()
 
     init {
-        // MASQUE временно выключен из-за конфликта двух Go-рантаймов в одном
-        // процессе (AWG + gomobile): сбрасываем протокол, чтобы рантайм
-        // libgojni.so никогда не загружался и AWG оставался стабильным
-        viewModelScope.launch { profileStore.setMasqueProtocol(false) }
-
         viewModelScope.launch {
             profiles.collect { list ->
                 if (list.isNotEmpty()) {
@@ -213,81 +170,30 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // Роли маскировки для MASQUE-туннеля (статусы у него свои)
-        viewModelScope.launch {
-            masqueManager.status.collect { status ->
-                when (status) {
-                    is TunnelStatus.Preparing, is TunnelStatus.Connecting -> {
-                        _currentRole.value = Roles.random()
-                    }
-                    is TunnelStatus.Up -> {
-                        if (_currentRole.value == "—") {
-                            _currentRole.value = Roles.random()
-                        }
-                    }
-                    is TunnelStatus.Failed, is TunnelStatus.Down -> {
-                        _currentRole.value = "—"
-                    }
-                }
-            }
-        }
     }
 
     val toggleState: StateFlow<ToggleState> = combine(
         tunnelManager.status,
-        masqueManager.status,
         _errorMessage,
-        masqueProtocol,
-    ) { wgStatus, masqueStatus, error, masqueOn ->
-        when {
-            error != null -> ToggleState.OFF
-            else -> {
-                val status = if (masqueOn) masqueStatus else wgStatus
-                when (status) {
-                    is TunnelStatus.Down -> ToggleState.OFF
-                    is TunnelStatus.Preparing -> ToggleState.CHECKING
-                    is TunnelStatus.Connecting -> ToggleState.CONNECTING
-                    is TunnelStatus.Up -> ToggleState.ON
-                    is TunnelStatus.Failed -> ToggleState.OFF
-                    else -> ToggleState.OFF
-                }
-            }
+    ) { status, error ->
+        if (error != null) ToggleState.OFF else when (status) {
+            is TunnelStatus.Down, is TunnelStatus.Failed -> ToggleState.OFF
+            is TunnelStatus.Preparing -> ToggleState.CHECKING
+            is TunnelStatus.Connecting -> ToggleState.CONNECTING
+            is TunnelStatus.Up -> ToggleState.ON
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ToggleState.OFF)
 
-    // Показатели туннеля: для MASQUE — свои (коло из trace, трафик не меряем),
-    // для AmneziaWG — честная статистика из нативного ядра
+    // Статистика из нативного ядра AmneziaWG, без демонстрационных показателей.
     val stats: StateFlow<LarpStats> = combine(
         tunnelManager.stats,
         tunnelManager.status,
         _currentRole,
-        masqueManager.status,
-        masqueManager.colo,
-    ) { realStats, status, currentRole, masqueStatus, masqueColo ->
-        val masqueUp = masqueStatus is TunnelStatus.Up
-        if (masqueUp) {
-            LarpStats(
-                role = currentRole,
-                believabilityPct = 100,
-                downKb = 0f,
-                upKb = 0f,
-                endpoint = MasqueManager.ENDPOINT_LABEL,
-                colo = masqueColo,
-            )
-        } else when (status) {
+    ) { realStats, status, currentRole ->
+        when (status) {
             is TunnelStatus.Up -> {
-                // Честный расчёт правдоподобности/статуса:
-                // 100% если хендшейк свежий (менее 135 сек назад), иначе статус падает
-                val nowSec = System.currentTimeMillis() / 1000L
-                val diff = if (realStats.lastHandshakeSec > 0) nowSec - realStats.lastHandshakeSec else 999L
-                val believability = when {
-                    diff < 135L -> 100
-                    diff < 200L -> 70
-                    else -> 35
-                }
                 LarpStats(
                     role = currentRole,
-                    believabilityPct = believability,
                     downKb = realStats.rxBytes / 1024f,
                     upKb = realStats.txBytes / 1024f,
                     endpoint = if (realStats.endpoint.isNotEmpty()) realStats.endpoint else status.endpoint,
@@ -297,7 +203,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             is TunnelStatus.Connecting, is TunnelStatus.Preparing -> {
                 LarpStats(
                     role = currentRole,
-                    believabilityPct = 0,
                     downKb = 0f,
                     upKb = 0f,
                     endpoint = "Ожидание handshake…",
@@ -305,7 +210,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> LarpStats(
                 role = "—",
-                believabilityPct = 0,
                 downKb = 0f,
                 upKb = 0f,
                 endpoint = "—",
@@ -322,28 +226,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
         if (_scanState.value.running) {
             _errorMessage.value = "Идёт скан эндпоинтов. Подожди или отмени его в настройках."
-            return
-        }
-
-        // --- MASQUE-режим: свой старт/стоп, минуя AWG-бэкенд ---
-        if (masqueProtocol.value) {
-            val masqueStatus = masqueManager.status.value
-            if (masqueStatus !is TunnelStatus.Down) {
-                masqueManager.stop()
-                return
-            }
-            val configJson = masqueConfig.value
-            if (configJson.isNullOrEmpty()) {
-                _errorMessage.value = "MASQUE не зарегистрирован. Зарегистрируй устройство в настройках туннелей."
-                return
-            }
-            val permissionIntent = masqueManager.checkVpnPermission()
-            if (permissionIntent != null) {
-                pendingMasqueStart = true
-                viewModelScope.launch { _vpnPermissionRequest.emit(permissionIntent) }
-                return
-            }
-            startMasque(configJson)
             return
         }
 
@@ -382,18 +264,9 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onVpnPermissionResult(granted: Boolean) {
         val scanWasPending = pendingScan
-        val masqueWasPending = pendingMasqueStart
         pendingScan = false
-        pendingMasqueStart = false
         if (!granted) {
             _errorMessage.value = "Разрешение на VPN отклонено пользователем."
-            return
-        }
-        if (masqueWasPending) {
-            val configJson = masqueConfig.value
-            if (!configJson.isNullOrEmpty()) {
-                startMasque(configJson)
-            }
             return
         }
         if (scanWasPending) {
@@ -453,77 +326,8 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         startActiveTunnel(profile)
     }
 
-    /** Переключение протокола основного туннеля (AmneziaWG <-> MASQUE). */
-    fun setMasqueProtocol(enabled: Boolean) {
-        viewModelScope.launch {
-            // Гасим туннель другого протокола, чтобы не осталось двух VPN
-            if (enabled && tunnelManager.status.value !is TunnelStatus.Down) {
-                tunnelManager.stop()
-            }
-            if (!enabled && masqueManager.status.value !is TunnelStatus.Down) {
-                masqueManager.stop()
-            }
-            profileStore.setMasqueProtocol(enabled)
-        }
-    }
-
-    fun setMasqueSni(value: String) {
-        viewModelScope.launch { profileStore.setMasqueSni(value) }
-    }
-
-    fun setMasqueEndpoint(value: String) {
-        viewModelScope.launch { profileStore.setMasqueEndpoint(value) }
-    }
-
-    fun setMasqueHttp2(enabled: Boolean) {
-        viewModelScope.launch { profileStore.setMasqueHttp2(enabled) }
-    }
-
-    /** Разовая регистрация MASQUE-устройства в WARP (идёт в Cloudflare API). */
-    fun registerMasque(deviceModel: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                ru.larp.warp.masque.masque.Masque.register(deviceModel, "LARP")
-            }.onSuccess { json ->
-                profileStore.setMasqueConfig(json)
-                _importStatus.value = ImportStatus.Ok("MASQUE-устройство зарегистрировано.")
-            }.onFailure { t ->
-                _importStatus.value = ImportStatus.Error(
-                    "Регистрация MASQUE не удалась: ${t.message}. Проверь сеть, Cloudflare может ограничивать частые регистрации.",
-                )
-            }
-        }
-    }
-
-    private fun startMasque(configJson: String) {
-        viewModelScope.launch {
-            val sni = masqueSni.value.orEmpty()
-            val useHttp2 = masqueHttp2.value
-
-            // Подменяем endpoint в конфиге, если пользователь задал свой:
-            // для H3 это endpoint_v4, для H2 — endpoint_h2_v4
-            var json = configJson
-            val endpointOverride = masqueEndpoint.value?.trim().orEmpty()
-            if (endpointOverride.isNotEmpty()) {
-                runCatching {
-                    val obj = org.json.JSONObject(json)
-                    if (useHttp2) obj.put("endpoint_h2_v4", endpointOverride) else obj.put("endpoint_v4", endpointOverride)
-                    json = obj.toString()
-                }
-            }
-
-            masqueManager.start(json, sni, useHttp2).onFailure { t ->
-                _errorMessage.value = t.localizedMessage ?: "Не удалось поднять MASQUE-туннель"
-            }
-        }
-    }
-
     fun startEndpointScan() {
         if (_scanState.value.running) return
-        if (masqueProtocol.value) {
-            _importStatus.value = ImportStatus.Error("Скан эндпоинтов работает только с протоколом AmneziaWG.")
-            return
-        }
         val status = tunnelManager.status.value
         if (status is TunnelStatus.Up || status is TunnelStatus.Connecting || status is TunnelStatus.Preparing) {
             // Проба рушит состояние бэкенда при поднятом туннеле. Кнопка скана
@@ -575,10 +379,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             _scanState.value = _scanState.value.copy(running = false)
         }
-    }
-
-    fun selectMode(index: Int) {
-        _modeIndex.value = index.coerceIn(modes.indices)
     }
 
     // --- Импорт и управление профилями ---
@@ -638,9 +438,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             profileStore.setActiveId(id)
             _errorMessage.value = null
 
-            // MASQUE не зависит от профилей: просто сохраняем выбор
-            if (masqueProtocol.value) return@launch
-
             // Живое переключение: если туннель поднят — гасим и поднимаем
             // сразу с новым профилем. Во время соединения не трогаем,
             // чтобы не пересекаться с идущим запуском.
@@ -675,7 +472,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun adoptOrphanedTunnel() {
         if (tunnelManager.status.value !is TunnelStatus.Down) return
-        if (masqueProtocol.value) return
         if (!tunnelManager.isSystemVpnActive()) return
         val active = getActiveProfile() ?: return
         val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
@@ -783,47 +579,9 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         return "Профиль ${profiles.value.size + 1}"
     }
 
-    private fun buildModes(): List<MaskMode> {
-        val boring = MaskMode(
-            name = "Скучный",
-            description = "Обычный пользователь. Никто не смотрит.",
-            roles = listOf(
-                "Подписчик дзен.ру",
-                "Покупатель на Авито",
-                "Пользователь мессенджера скаМ",
-                "Участник движухи",
-            ),
-        )
-        val cotton = MaskMode(
-            name = "Ватный",
-            description = "Рутуб, федеральное ТВ и полное доверие источникам.",
-            roles = listOf(
-                "Ватный Рутубер",
-                "Голосовавший за «Единую Россию»",
-                "Зритель федерального ТВ",
-            ),
-        )
-        val granny = MaskMode(
-            name = "Бабушкин",
-            description = "Одноклассники, рецепты и открытки по четвергам.",
-            roles = listOf(
-                "Пенсионер в Одноклассниках",
-                "Последний выживший в VK",
-                "Беженец из Instagram",
-            ),
-        )
-        val paranoid = MaskMode(
-            name = "Параноидальный",
-            description = "Максимум шума. Скорость не гарантируем.",
-            roles = listOf(boring, cotton, granny).flatMap { it.roles },
-        )
-        return listOf(boring, cotton, granny, paranoid)
-    }
-
     private companion object {
         val REGEX_INTERFACE = Regex("\\[Interface\\]", RegexOption.IGNORE_CASE)
         val REGEX_PEER = Regex("\\[Peer\\]", RegexOption.IGNORE_CASE)
         val REGEX_NAME = Regex("#\\s*Name\\s*[:=]\\s*(.+)", RegexOption.IGNORE_CASE)
-        val REGEX_ADDRESS = Regex("\\[Interface\\][^\\[]*Address\\s*=\\s*([^\\n]+)", RegexOption.IGNORE_CASE)
     }
 }

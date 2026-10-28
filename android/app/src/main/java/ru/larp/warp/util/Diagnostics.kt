@@ -19,7 +19,8 @@ object Diagnostics {
 
     private const val MAX_LOG_BYTES = 96 * 1024
 
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    // SimpleDateFormat is not thread-safe: event and the ANR watcher run concurrently.
+    private fun timestamp(): String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 
     private var logFile: File? = null
     private var anrFile: File? = null
@@ -28,7 +29,7 @@ object Diagnostics {
     fun init(app: Application) {
         logFile = File(app.filesDir, "app.log")
         anrFile = File(app.filesDir, "anr.log")
-        startAnrWatchdog(app)
+        startAnrWatchdog()
     }
 
     /** Событие в app.log с таймстампом. Потокобезопасно. */
@@ -36,7 +37,7 @@ object Diagnostics {
         synchronized(lock) {
             val file = logFile ?: return
             runCatching {
-                val line = "[${timeFormat.format(Date())}] $message\n"
+                val line = "[${timestamp()}] $message\n"
                 if (file.length() > MAX_LOG_BYTES) file.writeText("")
                 file.appendText(line)
             }
@@ -68,7 +69,7 @@ object Diagnostics {
      * главный Looper; если за 5 секунд она не выполнилась — поток заблокирован,
      * сохраняем его стек. Именно так ловится причина «приложение не отвечает».
      */
-    private fun startAnrWatchdog(app: Application) {
+    private fun startAnrWatchdog() {
         val mainHandler = Handler(Looper.getMainLooper())
         val mainThread = Looper.getMainLooper().thread
 
@@ -82,7 +83,7 @@ object Diagnostics {
                     val stack = runCatching {
                         mainThread.stackTrace.joinToString("\n") { "    at $it" }
                     }.getOrDefault("    <стек недоступен>")
-                    val text = "[${timeFormat.format(Date())}] main thread blocked:\n$stack"
+                    val text = "[${timestamp()}] main thread blocked:\n$stack"
                     runCatching { anrFile?.writeText(text) }
                     // Пауза, чтобы не плодить записи, пока поток таки занят
                     Thread.sleep(30_000)

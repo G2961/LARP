@@ -10,7 +10,7 @@
 
     <application
         android:name=".LarpApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -33,15 +33,6 @@
              автоматически с intent-filter android.net.VpnService. Сервис-наследник
              VpnService не требует foregroundServiceType (освобождён системой). -->
 
-        <!-- MASQUE (CONNECT-IP): свой VpnService — отдаёт fd туннеля в Go-библиотеку -->
-        <service
-            android:name=".vpn.MasqueVpnService"
-            android:exported="true"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-        </service>
     </application>
 
 </manifest>

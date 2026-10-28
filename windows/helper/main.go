@@ -9,8 +9,8 @@
 // Дополнительно пишет статистику (rx/tx/handshake/endpoint) из UAPI-пайпа
 // движка в файл для приложения.
 //
-// Режим -probe проверяет всю цепочку (загрузка DLL, вызов экспорта,
-// диспетчер служб) БЕЗ поднятия туннеля — безопасен для сети.
+// Режим -probe проверяет загрузку DLL, наличие экспорта и
+// диспетчер служб БЕЗ поднятия туннеля — безопасен для сети.
 //
 // Рядом с хелпером должны лежать tunnel.dll и wintun.dll.
 package main
@@ -166,7 +166,7 @@ func loadEngine(exeDir string) error {
 // процесс в принципе доходит до диспетчера служб (раньше SCM отваливался
 // по таймауту 7009). Туннель, маршруты и DNS не трогаются.
 // Вне SCM svc.Run мгновенно вернёт ошибку подключения — это тоже успех:
-// значит цепочка DLL→экспорт→диспетчер жива.
+// значит DLL загрузилась, экспорт найден, диспетчер доступен. Экспорт не вызывается.
 func runProbe(svcName string) {
 	err := svc.Run(svcName, probeHandler{})
 	if err != nil {
@@ -264,11 +264,17 @@ func parseDump(dump string) (rx, tx, handshake int64, endpoint string) {
 		value := line[idx+1:]
 		switch key {
 		case "rx_bytes":
-			rx, _ = strconv.ParseInt(value, 10, 64)
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+				rx += n
+			}
 		case "tx_bytes":
-			tx, _ = strconv.ParseInt(value, 10, 64)
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > 0 {
+				tx += n
+			}
 		case "last_handshake_time_sec":
-			handshake, _ = strconv.ParseInt(value, 10, 64)
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n > handshake {
+				handshake = n
+			}
 		case "endpoint":
 			if endpoint == "—" && value != "" {
 				endpoint = value
