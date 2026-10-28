@@ -34,6 +34,9 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      - name: Check bundled backend lifecycle contract (no VPN operations)
+        run: python3 android/tools/check-backend-lifecycle.py
+
       - name: Run unit tests
         working-directory: android
         run: ./gradlew :app:testDebugUnitTest --no-daemon

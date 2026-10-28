@@ -24,6 +24,7 @@ import ru.larp.warp.data.WarpRegistrar
 import ru.larp.warp.tunnel.EndpointProbe
 import ru.larp.warp.tunnel.LarpTunnelManager
 import ru.larp.warp.tunnel.TunnelStatus
+import ru.larp.warp.tunnel.TunnelCommandQueue
 
 enum class ToggleState { OFF, CHECKING, CONNECTING, ON }
 
@@ -52,6 +53,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     private val profileStore = ProfileStore(app)
     private val tunnelManager = LarpTunnelManager.getInstance(app)
+    private val tunnelCommands = TunnelCommandQueue(viewModelScope)
 
     val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -75,6 +77,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
     private var pendingScan = false
+    private var pendingConnect = false
 
     private val _importStatus = MutableStateFlow<ImportStatus?>(null)
     val importStatus: StateFlow<ImportStatus?> = _importStatus.asStateFlow()
@@ -124,17 +127,12 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
         }
-        // Подхват выжившего туннеля: после убийства процесса приложения
-        // VpnService на уровне системы может остаться поднятым — показываем
-        // «Подключено» и тихо возвращаем туннель под управление процесса.
-        // Менеджер — синглтон процесса: если процесс пережил свайп, туннель
-        // и так жив под управлением прежнего инстанса — счётчики не сбрасываем
+        // Singleton retains OUR live backend on Activity recreation. An arbitrary
+        // system VPN is not evidence of ownership and must never be adopted.
         viewModelScope.launch {
             profiles.first { it.isNotEmpty() }
             if (tunnelManager.status.value is TunnelStatus.Up) {
                 runningProfileId = getActiveProfile()?.id
-            } else {
-                adoptOrphanedTunnel()
             }
         }
         // При смене статуса туннеля генерируем новую случайную роль маскировки
@@ -175,8 +173,8 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     val toggleState: StateFlow<ToggleState> = combine(
         tunnelManager.status,
         _errorMessage,
-    ) { status, error ->
-        if (error != null) ToggleState.OFF else when (status) {
+    ) { status, _ ->
+        when (status) {
             is TunnelStatus.Down, is TunnelStatus.Failed -> ToggleState.OFF
             is TunnelStatus.Preparing -> ToggleState.CHECKING
             is TunnelStatus.Connecting -> ToggleState.CONNECTING
@@ -231,9 +229,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
         val currentStatus = tunnelManager.status.value
 
-        if (currentStatus is TunnelStatus.Up || currentStatus is TunnelStatus.Connecting || currentStatus is TunnelStatus.Preparing) {
+        if (pendingConnect || tunnelCommands.isBusy() || currentStatus is TunnelStatus.Up || currentStatus is TunnelStatus.Connecting || currentStatus is TunnelStatus.Preparing) {
+            pendingConnect = false
             viewModelScope.launch {
-                tunnelManager.stop()
+                tunnelCommands.run { tunnelManager.stop() }
             }
             return
         }
@@ -248,6 +247,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         // Проверка разрешения VpnService
         val permissionIntent = tunnelManager.checkVpnPermission()
         if (permissionIntent != null) {
+            pendingConnect = true
             viewModelScope.launch {
                 _vpnPermissionRequest.emit(permissionIntent)
             }
@@ -264,7 +264,10 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onVpnPermissionResult(granted: Boolean) {
         val scanWasPending = pendingScan
+        val connectWasPending = pendingConnect
         pendingScan = false
+        pendingConnect = false
+        if (!scanWasPending && !connectWasPending) return
         if (!granted) {
             _errorMessage.value = "Разрешение на VPN отклонено пользователем."
             return
@@ -272,7 +275,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         if (scanWasPending) {
             val autoProfile = profiles.value.firstOrNull { it.source == WarpRegistrar.AUTO_SOURCE }
             if (autoProfile != null) {
-                viewModelScope.launch { runEndpointScan(autoProfile.text) }
+                viewModelScope.launch { tunnelCommands.run { runEndpointScan(autoProfile.text) } }
             }
             return
         }
@@ -322,7 +325,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         val status = tunnelManager.status.value
         if (status !is TunnelStatus.Up) return
         if (_scanState.value.running) return
-        tunnelManager.stop()
         startActiveTunnel(profile)
     }
 
@@ -351,12 +353,13 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            runEndpointScan(autoProfile.text)
+            tunnelCommands.run { runEndpointScan(autoProfile.text) }
         }
     }
 
     fun cancelEndpointScan() {
-        _scanState.value = _scanState.value.copy(running = false)
+        pendingScan = false
+        viewModelScope.launch { tunnelCommands.run { tunnelManager.stop() } }
     }
 
     private suspend fun runEndpointScan(profileText: String) {
@@ -450,7 +453,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val target = profiles.value.firstOrNull { it.id == id } ?: return@launch
-            tunnelManager.stop()
             startActiveTunnel(target)
         }
     }
@@ -463,36 +465,6 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
         val list = profiles.value
         val activeId = activeProfileId.value
         return list.firstOrNull { it.id == activeId } ?: list.firstOrNull()
-    }
-
-    /**
-     * Подхват выжившего туннеля: VpnService на уровне системы может остаться
-     * поднятым после смерти процесса приложения. Без подхвата UI показывает
-     * «Отключено», хотя трафик реально идёт через VPN.
-     */
-    private fun adoptOrphanedTunnel() {
-        if (tunnelManager.status.value !is TunnelStatus.Down) return
-        if (!tunnelManager.isSystemVpnActive()) return
-        val active = getActiveProfile() ?: return
-        val isAuto = active.source == WarpRegistrar.AUTO_SOURCE
-        val text = buildStartText(active)
-        val label = WarpEndpoints.extractEndpoint(text) ?: "—"
-        // Ползунок «Подключено» сразу: на уровне системы VPN и правда поднят
-        tunnelManager.showAdopted(label)
-        viewModelScope.launch {
-            val expectedExitHost = if (isAuto) {
-                null
-            } else {
-                Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
-                    .find(text)?.groupValues?.get(1)?.trim()
-            }
-            tunnelManager.adopt(text, expectedExitHost)
-                .onSuccess { runningProfileId = active.id }
-                .onFailure {
-                    _errorMessage.value =
-                        "Туннель пережил закрытие приложения, но подхватить его не удалось. Включи VPN заново."
-                }
-        }
     }
 
     /**
@@ -511,39 +483,31 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startActiveTunnel(profile: Profile) {
         viewModelScope.launch {
-            // Выбранный в настройках эндпоинт действует только на автосгенерированный
-            // WARP-профиль: чужие конфиги трогать нельзя.
-            val isAuto = profile.source == WarpRegistrar.AUTO_SOURCE
-            if (isAuto) {
-                // WARP: сначала сохранённый эндпоинт, при неудаче — автофоллбэк
-                // до первого живого; выигрышный запоминаем как выбранную точку.
-                val override = warpEndpoint.value
-                val text = buildStartText(profile)
-                tunnelManager.startWithAutoFallback(
-                    text,
-                    WarpEndpoints.CANDIDATES.map { it.endpoint },
-                ).onSuccess { winner ->
-                    runningProfileId = profile.id
-                    if (winner != override) {
-                        selectWarpEndpoint(winner)
-                    }
-                }.onFailure { t ->
-                    if (t.message != "Подключение отменено") {
+            tunnelCommands.run {
+                // Подмена Endpoint/DNS и fallback разрешены только авто-WARP.
+                val isAuto = profile.source == WarpRegistrar.AUTO_SOURCE
+                if (isAuto) {
+                    val override = warpEndpoint.value
+                    val text = buildStartText(profile)
+                    tunnelManager.startWithAutoFallback(
+                        text,
+                        WarpEndpoints.CANDIDATES.map { it.endpoint },
+                    ).onSuccess { winner ->
+                        runningProfileId = profile.id
+                        if (winner != override) selectWarpEndpoint(winner)
+                    }.onFailure { t ->
                         _errorMessage.value = t.localizedMessage ?: "Не удалось поднять VPN-туннель"
                     }
+                    return@run
                 }
-                return@launch
-            }
-            // Для кастомных конфигов сверяем exit-IP trace с сервером из Endpoint,
-            // чтобы не показывать колокацию, если трафик утекает мимо туннеля.
-            val expectedExitHost = Regex("Endpoint\\s*=\\s*([^\\s\\n:]+)", RegexOption.IGNORE_CASE)
-                .find(profile.text)?.groupValues?.get(1)?.trim()
-            val result = tunnelManager.start(profile.text, expectedExitHost)
-            if (result.isFailure) {
-                _errorMessage.value = result.exceptionOrNull()?.localizedMessage
-                    ?: "Не удалось поднять VPN-туннель"
-            } else {
-                runningProfileId = profile.id
+                // Manager extracts the host through the WG parser (including IPv6).
+                val result = tunnelManager.start(profile.text)
+                if (result.isFailure) {
+                    _errorMessage.value = result.exceptionOrNull()?.localizedMessage
+                        ?: "Не удалось поднять VPN-туннель"
+                } else {
+                    runningProfileId = profile.id
+                }
             }
         }
     }
