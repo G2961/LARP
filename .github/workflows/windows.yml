@@ -57,6 +57,19 @@ jobs:
           ref: v3.1.20260814
           path: awg-src
 
+      - name: Restore DNS in embeddable engine
+        shell: pwsh
+        run: .\windows\engine-patches\restore-dns.ps1 -SourceDirectory .\awg-src
+
+      - name: Run engine DNS regression tests (no network changes)
+        shell: pwsh
+        working-directory: awg-src
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go test -v -count=1 larp_dns.go larp_dns_test.go
+          if ($LASTEXITCODE -ne 0) { throw 'Engine DNS regression tests failed' }
+
       - name: Build engine (tunnel.dll + wintun.dll)
         shell: pwsh
         working-directory: awg-src
@@ -74,6 +87,7 @@ jobs:
           $env:CGO_CFLAGS = '-O3 -Wall -Wno-unused-function -Wno-switch -std=gnu11 -DWINVER=0x0601'
           $env:CGO_LDFLAGS = '-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va'
           go build -buildmode c-shared -ldflags="-w -s" -trimpath -v -o ..\windows\engine-assets\tunnel.dll .
+          if ($LASTEXITCODE -ne 0) { throw 'Engine DLL build failed' }
           Remove-Item ..\windows\engine-assets\tunnel.h -ErrorAction SilentlyContinue
           curl.exe -fLo ..\wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           Expand-Archive ..\wintun.zip -DestinationPath ..\wintun -Force
