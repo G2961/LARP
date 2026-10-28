@@ -159,15 +159,15 @@ jobs:
         run: |
           Compress-Archive -Path "app\build\compose\binaries\main\app\LARP" -DestinationPath "LARP-windows.zip" -Force
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-assets
-          path: |
-            windows/LARP-windows.zip
-            windows/dist/LARP-Setup.exe
-            windows/dist/LARP-test-signing.cer
-          if-no-files-found: error
+      - name: Publish temporary Windows release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete windows-latest --yes --cleanup-tag 2>$null
+          gh release create windows-latest "windows/LARP-windows.zip" "windows/dist/LARP-Setup.exe" "windows/dist/LARP-test-signing.cer" --latest=false --title "LARP для Windows (временный)" --notes "Автоматическая сборка из main. Установщик и деинсталлятор имеют тестовую самоподписанную Authenticode-подпись (не доверенную публичным CA). Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release publication failed' }
 
       - name: Remove test signing keys and runner-only trust
         if: always() && env.LARP_SIGNING_THUMBPRINT != ''

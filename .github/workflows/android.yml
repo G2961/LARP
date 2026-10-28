@@ -77,9 +77,12 @@ jobs:
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk LARP-release.apk
 
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-assets
-          path: LARP-release.apk
-          if-no-files-found: error
+      - name: Publish temporary Android release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest LARP-release.apk --latest=false \
+            --title "LARP для Android (временный)" \
+            --notes "Автоматическая сборка. Коммит: ${{ github.sha }}. [Запуск](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
