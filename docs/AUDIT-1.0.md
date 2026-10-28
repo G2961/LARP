@@ -34,7 +34,7 @@ DNS-патч DLL, route guard, очередь переподключений и 
 - Команды UI и manager сериализованы с latest-wins cancellation и ожиданием cleanup: stop отменяет старый старт, scan и recovery; поздние watchdog/network callbacks проверяют generation. Отмена не превращается в ошибку с продолжением fallback.
 - Ожидание handshake увеличено с 3 до 12 секунд, чтобы дать ядру повторить отправку. Убрана ложная проверка `rx >= 92`; учитывается реальный handshake и все peers (миллисекунды переводятся в секунды).
 - Watchdog не рестартует простаивающий туннель, ждёт 15 секунд отсутствия ответного трафика и всегда уважает успешную HTTP-пробу. Recovery ограничен; неудача выключает backend вместо бесконечного Connecting. Сохранён expectedExitHost; fallback разрешён только авто-WARP, включая корректную обработку custom IPv6.
-- Отслеживается default route по транспортам, а не любая INTERNET-сеть. На старых Android смена двух Wi-Fi с одинаковым транспортом выявляется watchdog. Чужая VPN не «подхватывается» как LARP; собственный живой backend сохраняется singleton при переоткрытии Activity.
+- Отслеживается default route по транспортам, а не любая INTERNET-сеть. Смена двух Wi-Fi с одинаковым транспортом выявляется watchdog. Чужая VPN не «подхватывается» как LARP; собственный живой backend сохраняется singleton при переоткрытии Activity.
 - Regression tests проверяют очереди, cleanup, позднее onDestroy, отмену scan, устаревшее recovery, handshake/watchdog и контракт AAR. Они не заменяют проверку на устройстве: Doze, OEM battery restrictions и Wi-Fi/LTE требуют ручной проверки. Конфиги/ключи пользователя не использованы.
 
 ### Оставшиеся ограничения

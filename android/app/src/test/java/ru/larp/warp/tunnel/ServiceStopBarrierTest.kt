@@ -1,7 +1,6 @@
 package ru.larp.warp.tunnel
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -29,7 +28,7 @@ class ServiceStopBarrierTest {
             awaitServiceStop(timeoutMs = 100) { false }
             started = true
             fail("expected timeout")
-        } catch (_: TimeoutCancellationException) { }
+        } catch (_: IllegalStateException) { }
         assertFalse(started)
     }
 }

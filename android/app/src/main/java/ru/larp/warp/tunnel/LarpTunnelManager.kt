@@ -211,8 +211,9 @@ class LarpTunnelManager(private val context: Context) {
 
     /** No nested queue submissions: fallback/retry belong to the same cancellable command. */
     private suspend fun <T> connectionAction(action: suspend () -> Result<T>): Result<T> = withContext(Dispatchers.IO) {
-        cancelMonitoring()
         try {
+            cancelMonitoring()
+            _stats.value = RealStats()
             lifecycle.down(tunnel)
             val result = withTimeoutOrNull(180_000L) { action() }
                 ?: Result.failure(IllegalStateException("Подключение превысило лимит ожидания. VPN отключён."))
@@ -642,8 +643,9 @@ class LarpTunnelManager(private val context: Context) {
     private suspend fun tunnelAliveProbe(): Boolean = withContext(Dispatchers.IO) {
         // Один URL и короткий таймаут: проба нужна быстро, долгий зависший
         // запрос на мёртвом дата-канале растягивает цикл вотчдога на ~30с
+        val host = lastExitHost
         val trace = fetchTrace(urls = listOf(TRACE_URLS[0]), timeoutMs = 4_000)
-        trace != null && (lastExitHost == null || exitMatchesServer(lastExitHost!!, trace.second))
+        trace != null && (host == null || exitMatchesServer(host, trace.second))
     }
 
     /**
