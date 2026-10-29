@@ -13,10 +13,8 @@ import com.sun.jna.platform.win32.WinDef.POINT
 import com.sun.jna.platform.win32.WinDef.RECT
 import com.sun.jna.platform.win32.WinDef.WPARAM
 import com.sun.jna.platform.win32.WinUser.MONITORINFO
-import com.sun.jna.platform.win32.WinUser.WINDOWPLACEMENT
 import com.sun.jna.platform.win32.WinUser.WindowProc
 import com.sun.jna.win32.W32APIOptions
-import java.awt.Frame
 import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -184,12 +182,16 @@ internal class Win32WindowCustomizer(private val window: Window) {
         return if (pt.y < title && pt.x < width - buttons) HTCAPTION else HTCLIENT
     }
 
-    private fun isMaximized(u32: Win32User32, h: HWND): Boolean {
-        if (window is Frame && window.extendedState and Frame.MAXIMIZED_BOTH != 0) return true
-        val placement = WINDOWPLACEMENT().apply { length = size() }
-        return u32.GetWindowPlacement(h, placement).booleanValue() &&
-            placement.showCmd == SW_SHOWMAXIMIZED
-    }
+    /**
+     * Только нативное состояние.
+     *
+     * `Frame.extendedState` после рестора перетаскиванием за заголовок остаётся MAXIMIZED,
+     * из-за чего WM_NCCALCSIZE растягивал клиентскую область на весь монитор
+     * (окно 440x760 с чёрным содержимым 1920x1040). WS_MAXIMIZE снимается сразу,
+     * поэтому он и используется.
+     */
+    private fun isMaximized(u32: Win32User32, h: HWND): Boolean =
+        u32.GetWindowLong(h, GWL_STYLE) and WS_MAXIMIZE != 0
 
     private fun scale(): Pair<Double, Double> {
         val tx = window.graphicsConfiguration?.defaultTransform
@@ -211,6 +213,7 @@ internal class Win32WindowCustomizer(private val window: Window) {
 
         const val WS_CAPTION = 0x00C00000
         const val WS_THICKFRAME = 0x00040000
+        const val WS_MAXIMIZE = 0x01000000
         const val WS_MAXIMIZEBOX = 0x00010000
         const val WS_MINIMIZEBOX = 0x00020000
         const val WS_SYSMENU = 0x00080000
@@ -225,8 +228,6 @@ internal class Win32WindowCustomizer(private val window: Window) {
         const val SWP_NOZORDER = 0x0004
         const val SWP_FRAMECHANGED = 0x0020
         const val SWP_NOOWNERZORDER = 0x0400
-
-        const val SW_SHOWMAXIMIZED = 3
 
         const val HTCAPTION = 2
         const val HTCLIENT = 1
