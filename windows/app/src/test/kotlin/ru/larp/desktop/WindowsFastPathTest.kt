@@ -131,7 +131,7 @@ class WindowsFastPathTest {
         org.junit.Assume.assumeTrue(Platform.isWindows() && System.getenv("LARP_NATIVE_SERVICE_TEST") == "1")
         // Explicit opt-in: unique temporary SCM service, original helper -probe.
         // -probe never calls the tunnel export or changes adapters/routes/DNS.
-        val helper = Path.of("../build/release-6bfc935/extracted/LARP/tunnel/larp-helper.exe").toAbsolutePath().normalize()
+        val helper = Path.of("../helper/larp-helper.exe").toAbsolutePath().normalize()
         assertTrue(Files.isRegularFile(helper))
         val api = Advapi32.INSTANCE
         val manager = api.OpenSCManager(null, null, Winsvc.SC_MANAGER_CONNECT or Winsvc.SC_MANAGER_CREATE_SERVICE)
