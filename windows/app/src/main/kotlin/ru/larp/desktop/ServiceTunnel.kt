@@ -396,13 +396,15 @@ class ServiceTunnel(private val scope: CoroutineScope) {
 
     private fun startPoll() {
         pollJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                // Опрос и публикация статуса тоже входят в ту же критическую секцию.
-                if (operationMutex.tryLock()) {
-                    try { refreshOnce() } finally { operationMutex.unlock() }
-                }
-                delay(1_000)
-            }
+            pollTunnel(
+                refresh = {
+                    // Status and counters belong to the same lifecycle transaction.
+                    if (operationMutex.tryLock()) {
+                        try { refreshOnce() } finally { operationMutex.unlock() }
+                    }
+                },
+                onFailure = { connectionLog("service poll failed; retrying: ${it.message}") },
+            )
         }
     }
 
@@ -412,6 +414,8 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             lastGoodStats = TunnelStats()
             lastProtocolStats = TunnelStats()
             payloadAccounting.reset()
+            detectedColo = null
+            traceJob?.cancel()
             TunnelStats()
         }
         if (_status.value !is TunnelStatus.Failed) {
@@ -593,7 +597,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
 
     private fun readStats(): TunnelStats {
         val file = readCurrentStats()
-        lastGoodStats = payloadStats(mergeSessionMetadata(file, lastGoodStats), file)
+        val protocol = uapiStats.read() ?: file
+        lastProtocolStats = mergeSessionMetadata(protocol, lastProtocolStats)
+        lastGoodStats = payloadStats(lastProtocolStats, file)
         return lastGoodStats
     }
 
