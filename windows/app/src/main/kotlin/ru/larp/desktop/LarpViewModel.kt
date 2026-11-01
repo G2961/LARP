@@ -76,8 +76,9 @@ class LarpViewModel(
     private var scanJob: Job? = null
     private var watchdogJob: Job? = null
     private val commands = TunnelCommandQueue(scope)
-    private var commandGeneration = 0L
+    @Volatile private var commandGeneration = 0L
     private var requestedUp: Boolean? = null
+    private val recoveryBudget = RecoveryBudget()
     @Volatile private var currentEndpoint: String? = null
     private var currentRole: String = Roles.random()
 
@@ -133,14 +134,24 @@ class LarpViewModel(
     private fun applyTunnelStatus(tunnelStatus: TunnelStatus) {
         when (tunnelStatus) {
             is TunnelStatus.Up -> {
+                if (_toggleState.value != ToggleState.ON) recoveryBudget.connected(monotonicMs())
                 _toggleState.value = ToggleState.ON
                 _errorMessage.value = null
                 startWatchdog()
             }
             is TunnelStatus.Connecting -> _toggleState.value = ToggleState.CONNECTING
             is TunnelStatus.Down -> {
+                val wasUp = _toggleState.value == ToggleState.ON
                 _toggleState.value = ToggleState.OFF
                 watchdogJob?.cancel()
+                if (wasUp) {
+                    val generation = commandGeneration
+                    scope.launch {
+                        if (generation == commandGeneration && requestedUp == null && serviceTunnel.status.value is TunnelStatus.Down) {
+                            recoverConnection()
+                        }
+                    }
+                }
             }
             is TunnelStatus.Failed -> {
                 _toggleState.value = ToggleState.OFF
@@ -175,12 +186,14 @@ class LarpViewModel(
 
     private fun startWatchdog() {
         watchdogJob?.cancel()
+        val generation = commandGeneration
         watchdogJob = scope.launch(ioDispatcher) {
             val monitor = DataChannelMonitor(monotonicMs(), serviceTunnel.stats.value)
             var endpointCommitted = false
 
             while (isActive && _toggleState.value == ToggleState.ON) {
                 delay(1_000)
+                if (generation != commandGeneration) break
                 val before = serviceTunnel.stats.value
                 // Эндпоинт запоминаем ТОЛЬКО когда через него реально пошли
                 // данные: handshake сам по себе ничего не доказывает.
@@ -189,27 +202,33 @@ class LarpViewModel(
                     commitWorkingEndpoint()
                 }
                 val level = monitor.probeLevel(monotonicMs(), before)
-                if (level == ProbeLevel.NONE) continue
+                if (level == ProbeLevel.NONE) {
+                    if (monitor.failureCount() == 0) recoveryBudget.healthy(monotonicMs())
+                    else recoveryBudget.unhealthy(monotonicMs())
+                    continue
+                }
                 val alive = serviceTunnel.isDataChannelAlive(level)
                 kotlin.coroutines.coroutineContext.ensureActive()
                 val after = serviceTunnel.currentPayloadSnapshot()
+                if (generation != commandGeneration) break
+                if (alive || after.rxBytes > before.rxBytes) recoveryBudget.healthy(monotonicMs())
+                else recoveryBudget.unhealthy(monotonicMs())
                 val reconnect = monitor.finishProbe(monotonicMs(), before.rxBytes, after, alive)
                 serviceTunnel.logDataChannelDecision(level, monitor.failureCount(), alive, before.rxBytes, after.rxBytes, reconnect)
                 if (!reconnect) continue
 
                 // Дата-канал не отвечает — переподключаемся, пропуская текущий эндпоинт
                 val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
-                if (active?.source != WarpRegistrar.AUTO_SOURCE) {
-                    monitor.defer(monotonicMs(), 15_000)
-                    continue
-                }
-                val failed = currentEndpoint
+                val isAuto = active?.source == WarpRegistrar.AUTO_SOURCE
+                val failed = if (isAuto) currentEndpoint
+                    ?: before.endpoint.takeIf { it.isNotBlank() && it != "—" }
+                    ?: warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT else null
                 val ordered = if (failed == null) emptyList()
                 else serviceTunnel.recoveryEndpoints(
                     WarpEndpoints.attemptOrder(warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT, failed),
                     failed,
                 )
-                if (ordered.isEmpty()) {
+                if (isAuto && ordered.isEmpty()) {
                     // Все кандидаты — тот же узел: не рвём сессию вхолостую.
                     serviceTunnel.logWatchdogNoAlternative(failed)
                     monitor.defer(monotonicMs(), 30_000)
@@ -218,10 +237,9 @@ class LarpViewModel(
                 // Очередь команд принадлежит UI; старый watchdog не должен
                 // оживлять туннель после пользовательского отключения.
                 scope.launch {
-                    if (requestedUp == null && _toggleState.value == ToggleState.ON) {
+                    if (generation == commandGeneration && requestedUp == null && _toggleState.value == ToggleState.ON) {
                         serviceTunnel.logWatchdogReconnect(failed)
-                        _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
-                        startConnection(skipEndpoint = failed)
+                        recoverConnection(skipEndpoint = failed)
                     }
                 }
                 break
@@ -241,10 +259,21 @@ class LarpViewModel(
         }
     }
 
-    private fun startConnection(skipEndpoint: String? = null) {
+    private fun recoverConnection(skipEndpoint: String? = null) {
+        if (!recoveryBudget.allowRecovery()) {
+            _errorMessage.value = "Туннель не отвечает после нескольких переподключений. VPN отключён."
+            if (serviceTunnel.status.value is TunnelStatus.Up) stopConnection()
+            return
+        }
+        _errorMessage.value = "Восстанавливаю соединение..."
+        startConnection(skipEndpoint, recovering = true)
+    }
+
+    private fun startConnection(skipEndpoint: String? = null, recovering: Boolean = false) {
+        if (!recovering) recoveryBudget.reset()
         submitCommand(up = true) {
             _importStatus.value = null
-            if (skipEndpoint == null) _errorMessage.value = null
+            if (!recovering) _errorMessage.value = null
             currentRole = Roles.random()
 
             // Проверяем / создаем активный профиль

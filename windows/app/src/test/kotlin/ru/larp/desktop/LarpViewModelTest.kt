@@ -11,6 +11,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -39,7 +40,8 @@ class LarpViewModelTest {
                 status.value = TunnelStatus.Up
                 firstArg<List<ServiceTunnel.ConnectAttempt>>().first()
             }
-            vm = LarpViewModel(scope.backgroundScope, store, tunnel, StandardTestDispatcher(scope.testScheduler))
+            vm = LarpViewModel(scope.backgroundScope, store, tunnel, StandardTestDispatcher(scope.testScheduler),
+                monotonicMs = { scope.testScheduler.currentTime })
         }
     }
 
@@ -135,6 +137,50 @@ class LarpViewModelTest {
         }
         f.vm.onToggle()
         runCurrent()
+        assertEquals(ToggleState.ON, f.vm.toggleState.value)
+    }
+
+    @Test fun unexpectedServiceStopRestartsTheSameImportedConfig() = runTest {
+        val f = Fixture(this, TunnelStatus.Up)
+        runCurrent()
+        f.status.value = TunnelStatus.Down
+        runCurrent()
+        coVerify(exactly = 1) { f.tunnel.connectWithFallback(match { it.single().conf == f.profile.text }, any(), any()) }
+        assertEquals(ToggleState.ON, f.vm.toggleState.value)
+    }
+
+    @Test fun automaticServiceRestartsAreBoundedAndManualRetryResetsBudget() = runTest {
+        val f = Fixture(this, TunnelStatus.Up)
+        runCurrent()
+        repeat(4) {
+            f.status.value = TunnelStatus.Down
+            runCurrent()
+        }
+        coVerify(exactly = 3) { f.tunnel.connectWithFallback(any(), any(), any()) }
+        assertEquals(ToggleState.OFF, f.vm.toggleState.value)
+        f.vm.onToggle()
+        runCurrent()
+        assertEquals(ToggleState.ON, f.vm.toggleState.value)
+        f.status.value = TunnelStatus.Down
+        runCurrent()
+        coVerify(exactly = 5) { f.tunnel.connectWithFallback(any(), any(), any()) }
+    }
+
+    @Test fun stableTunnelRegainsBudgetForLaterServiceOutages() = runTest {
+        val f = Fixture(this, TunnelStatus.Up)
+        coEvery { f.tunnel.isDataChannelAlive(any()) } returns true
+        coEvery { f.tunnel.currentPayloadSnapshot() } returns TunnelStats()
+        every { f.tunnel.logDataChannelDecision(any(), any(), any(), any(), any(), any()) } returns Unit
+        runCurrent()
+        repeat(3) {
+            f.status.value = TunnelStatus.Down
+            runCurrent()
+        }
+        advanceTimeBy(61_000)
+        runCurrent()
+        f.status.value = TunnelStatus.Down
+        runCurrent()
+        coVerify(exactly = 4) { f.tunnel.connectWithFallback(any(), any(), any()) }
         assertEquals(ToggleState.ON, f.vm.toggleState.value)
     }
 }
