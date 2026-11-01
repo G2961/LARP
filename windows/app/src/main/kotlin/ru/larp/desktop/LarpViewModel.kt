@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class ToggleState { OFF, CHECKING, CONNECTING, ON }
 
@@ -79,6 +81,7 @@ class LarpViewModel(
     @Volatile private var commandGeneration = 0L
     private var requestedUp: Boolean? = null
     private val recoveryBudget = RecoveryBudget()
+    private val settingsMutex = Mutex()
     @Volatile private var currentEndpoint: String? = null
     private var currentRole: String = Roles.random()
 
@@ -360,30 +363,38 @@ class LarpViewModel(
 
     fun selectWarpEndpoint(endpoint: String?) {
         scope.launch {
-            profileStore.setWarpEndpoint(endpoint)
-            val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
-            if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
-                startConnection()
+            settingsMutex.withLock {
+                if (endpoint == warpEndpoint.value) return@withLock
+                profileStore.setWarpEndpoint(endpoint)
+                restartWarpIfRunning()
             }
         }
     }
 
     fun selectWarpDns(id: String?) {
         scope.launch {
-            profileStore.setWarpDns(id)
-            val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
-            if (active?.source == WarpRegistrar.AUTO_SOURCE && _toggleState.value == ToggleState.ON) {
-                startConnection()
+            settingsMutex.withLock {
+                if (id == warpDns.value) return@withLock
+                profileStore.setWarpDns(id)
+                restartWarpIfRunning()
             }
         }
     }
 
     fun setWarpDnsCustom(servers: String) {
         scope.launch {
-            profileStore.setWarpDnsCustom(servers)
-            if (warpDns.value == WarpDns.CUSTOM_ID && _toggleState.value == ToggleState.ON) {
-                startConnection()
+            settingsMutex.withLock {
+                if (servers.trim() == warpDnsCustom.value) return@withLock
+                profileStore.setWarpDnsCustom(servers)
+                if (warpDns.value == WarpDns.CUSTOM_ID) restartWarpIfRunning()
             }
+        }
+    }
+
+    private fun restartWarpIfRunning() {
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+        if (active?.source == WarpRegistrar.AUTO_SOURCE && requestedUp != false && _toggleState.value != ToggleState.OFF) {
+            startConnection()
         }
     }
 
