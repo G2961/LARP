@@ -287,46 +287,62 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectWarpEndpoint(endpoint: String?) {
-        // Эндпоинт применяется только к WARP-профилю; кастомные конфиги не трогаем.
-        val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
-        if (active != null && active.source != WarpRegistrar.AUTO_SOURCE) return
-        viewModelScope.launch {
-            profileStore.setWarpEndpoint(endpoint)
-        }
+        applyWarpSettings(endpoint = endpoint)
     }
 
     /** Список DNS-серверов для подмены по id пресета (null — нейтральный дефолт). */
-    fun warpDnsServers(id: String?): List<String> = when (id) {
+    fun warpDnsServers(
+        id: String? = warpDns.value,
+        custom: String = warpDnsCustom.value,
+    ): List<String> = when (id) {
         null -> WarpDns.DEFAULT_SERVERS
-        WarpDns.CUSTOM_ID -> WarpDns.parseServers(warpDnsCustom.value) ?: WarpDns.DEFAULT_SERVERS
+        WarpDns.CUSTOM_ID -> WarpDns.parseServers(custom) ?: WarpDns.DEFAULT_SERVERS
         else -> WarpDns.PRESETS.firstOrNull { it.id == id }?.servers ?: WarpDns.DEFAULT_SERVERS
     }
 
     fun selectWarpDns(id: String?) {
-        val active = profiles.value.firstOrNull { it.id == activeProfileId.value } ?: return
-        if (active.source != WarpRegistrar.AUTO_SOURCE) return
-        viewModelScope.launch {
-            profileStore.setWarpDns(id)
-            applyDnsLive(active)
-        }
+        applyWarpSettings(dnsId = id)
     }
 
     fun setWarpDnsCustom(raw: String) {
-        viewModelScope.launch {
-            profileStore.setWarpDnsCustom(raw)
-            val active = profiles.value.firstOrNull { it.id == activeProfileId.value } ?: return@launch
-            if (active.source == WarpRegistrar.AUTO_SOURCE && warpDns.value == WarpDns.CUSTOM_ID) {
-                applyDnsLive(active)
-            }
-        }
+        // Ручной ввод применяется только для пресета custom; иначе он просто сохраняется.
+        applyWarpSettings(dnsCustom = raw, restart = warpDns.value == WarpDns.CUSTOM_ID)
     }
 
-    /** Живое применение смены DNS: поднятый WARP-туннель гасим и поднимаем заново. */
-    private suspend fun applyDnsLive(profile: Profile) {
-        val status = tunnelManager.status.value
-        if (status !is TunnelStatus.Up) return
-        if (_scanState.value.running) return
-        startActiveTunnel(profile)
+    /**
+     * Сохраняет настройки WARP-эндпоинта/DNS и применяет их к живому туннелю.
+     *
+     * Значения передаются явно: DataStore обновляется асинхронно, и чтение
+     * StateFlow сразу после записи вернуло бы предыдущую настройку — туннель
+     * поднимался бы со старым эндпоинтом (или старым DNS).
+     */
+    private fun applyWarpSettings(
+        endpoint: String? = warpEndpoint.value,
+        dnsId: String? = warpDns.value,
+        dnsCustom: String = warpDnsCustom.value,
+        restart: Boolean = true,
+    ) {
+        // Настройки применяются только к WARP-профилю; кастомные конфиги не трогаем.
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+        if (active != null && active.source != WarpRegistrar.AUTO_SOURCE) return
+
+        val endpointChanged = endpoint != warpEndpoint.value
+        val dnsChanged = dnsId != warpDns.value
+        val customChanged = dnsCustom != warpDnsCustom.value
+        if (!endpointChanged && !dnsChanged && !customChanged) return
+
+        viewModelScope.launch {
+            if (endpointChanged) profileStore.setWarpEndpoint(endpoint)
+            if (dnsChanged) profileStore.setWarpDns(dnsId)
+            if (customChanged) profileStore.setWarpDnsCustom(dnsCustom)
+
+            val target = active ?: return@launch
+            if (!restart || _scanState.value.running) return@launch
+            if (tunnelManager.status.value !is TunnelStatus.Up) return@launch
+            // Поднят другой профиль — переключение выполнит setActiveProfile.
+            if (runningProfileId != null && runningProfileId != target.id) return@launch
+            startActiveTunnel(target, endpoint, dnsId, dnsCustom)
+        }
     }
 
     fun startEndpointScan() {
@@ -478,28 +494,32 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
      * нейтральным дефолтом) — это заодно лечит старые профили с мёртвыми
      * xbox-dns внутри. Кастомные конфиги возвращаем как есть.
      */
-    private fun buildStartText(profile: Profile): String {
+    private fun buildStartText(profile: Profile, endpoint: String?, dnsServers: List<String>): String {
         if (profile.source != WarpRegistrar.AUTO_SOURCE) return profile.text
-        var text = profile.text
-        warpEndpoint.value?.let { text = WarpEndpoints.applyEndpoint(text, it) }
-        text = WarpDns.applyDns(text, warpDnsServers(warpDns.value))
-        return text
+        val withEndpoint = endpoint?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
+        return WarpDns.applyDns(withEndpoint, dnsServers)
     }
 
-    private fun startActiveTunnel(profile: Profile) {
+    private fun startActiveTunnel(
+        profile: Profile,
+        endpoint: String? = warpEndpoint.value,
+        dnsId: String? = warpDns.value,
+        dnsCustom: String = warpDnsCustom.value,
+    ) {
         viewModelScope.launch {
             tunnelCommands.run {
                 // Подмена Endpoint/DNS и fallback разрешены только авто-WARP.
                 val isAuto = profile.source == WarpRegistrar.AUTO_SOURCE
                 if (isAuto) {
-                    val override = warpEndpoint.value
-                    val text = buildStartText(profile)
+                    val text = buildStartText(profile, endpoint, warpDnsServers(dnsId, dnsCustom))
                     tunnelManager.startWithAutoFallback(
                         text,
                         WarpEndpoints.CANDIDATES.map { it.endpoint },
                     ).onSuccess { winner ->
                         runningProfileId = profile.id
-                        if (winner != override) selectWarpEndpoint(winner)
+                        // Победитель fallback запоминается молча: это не выбор
+                        // пользователя, повторное переподключение не нужно.
+                        if (winner != endpoint) profileStore.setWarpEndpoint(winner)
                     }.onFailure { t ->
                         _errorMessage.value = t.localizedMessage ?: "Не удалось поднять VPN-туннель"
                     }
