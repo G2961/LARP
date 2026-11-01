@@ -496,7 +496,7 @@ class LarpViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun buildStartText(profile: Profile, endpoint: String?, dnsServers: List<String>): String {
         if (profile.source != WarpRegistrar.AUTO_SOURCE) return profile.text
-        val withEndpoint = endpoint?.let { WarpEndpoints.applyEndpoint(profile.text, it) } ?: profile.text
+        val withEndpoint = WarpEndpoints.applyEndpoint(profile.text, endpoint ?: WarpRegistrar.DEFAULT_ENDPOINT)
         return WarpDns.applyDns(withEndpoint, dnsServers)
     }
 

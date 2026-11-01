@@ -25,6 +25,7 @@ internal class TunnelMonitor(
         var probe: Deferred<Boolean>? = null
         var rxBeforeProbe = 0L
         var missing = 0
+        var lastSample: TunnelSample? = null
 
         while (isActive && isCurrent()) {
             val sample = read()
@@ -34,6 +35,7 @@ internal class TunnelMonitor(
             if (sample != null) {
                 missing = 0
                 publish(sample)
+                lastSample = sample
                 if (sample.backendDown) {
                     unhealthy(now)
                     // A refused submission leaves this monitor running.
@@ -60,7 +62,7 @@ internal class TunnelMonitor(
                 if (missing % MISSING_STATS_REPORT_EVERY == 0) {
                     missingStats(missing)
                     if (probe == null) {
-                        rxBeforeProbe = Long.MAX_VALUE
+                        rxBeforeProbe = lastSample?.rxBytes ?: 0L
                         probe = async { probeAlive() }
                     }
                 }

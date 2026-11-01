@@ -70,7 +70,8 @@ internal object CloudflareTrace {
     fun exitMatchesServer(expectedHost: String, exitIp: String): Boolean {
         if (exitIp.isEmpty()) return false
         return runCatching {
-            java.net.InetAddress.getAllByName(expectedHost).any { it.hostAddress == exitIp }
+            val exitAddress = java.net.InetAddress.getByName(exitIp)
+            java.net.InetAddress.getAllByName(expectedHost).any { it == exitAddress }
         }.getOrDefault(false)
     }
 

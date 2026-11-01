@@ -115,4 +115,22 @@ class TunnelMonitorTest {
         assertEquals(0, f.recoveries)
         assertTrue(job.isCompleted)
     }
+
+    @Test fun receivedTrafficAfterMissingStatsVetoesAFailedProbe() = runTest {
+        val f = Fixture(this)
+        val probe = CompletableDeferred<Boolean>()
+        f.probe = { probe.await() }
+        f.start()
+        runCurrent()
+        f.sample = null
+        advanceTimeBy(31_000)
+        runCurrent()
+        assertEquals(listOf(30), f.missingReports)
+        f.sample = TunnelSample(200, 200, 1, false)
+        probe.complete(false)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(200L, f.published.last().rxBytes)
+        assertEquals(0, f.recoveries)
+    }
 }

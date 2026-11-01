@@ -403,6 +403,9 @@ class LarpTunnelManager private constructor(private val context: Context) {
 
     private fun requestRecovery(token: Long, reason: String): Boolean = commands.recover(token) {
         connectionAction {
+            if (checkVpnPermission() != null) return@connectionAction Result.failure<Unit>(
+                IllegalStateException("Разрешение на VPN отозвано. Включите туннель заново."),
+            )
             val cfg = lastConfigText ?: return@connectionAction Result.failure<Unit>(
                 IllegalStateException("Конфигурация для восстановления потеряна. VPN отключён."),
             )
