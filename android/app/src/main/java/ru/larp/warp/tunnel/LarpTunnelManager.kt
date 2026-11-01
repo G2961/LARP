@@ -9,7 +9,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -17,54 +16,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.larp.warp.data.WarpEndpoints
-import org.amnezia.awg.backend.Statistics
+import ru.larp.warp.util.Diagnostics
 import org.amnezia.awg.backend.GoBackend
 import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.config.Config
 import java.io.BufferedReader
 import java.io.StringReader
-import java.net.HttpURLConnection
-import java.net.URL
 
-sealed interface TunnelStatus {
-    data object Down : TunnelStatus
-    data object Preparing : TunnelStatus
-    data class Connecting(val endpoint: String = "", val attempt: Int = 1) : TunnelStatus
-    data class Up(val endpoint: String) : TunnelStatus
-    data class Failed(val error: String) : TunnelStatus
-}
-
-data class RealStats(
-    val rxBytes: Long = 0L,
-    val txBytes: Long = 0L,
-    val lastHandshakeSec: Long = -1L,
-    val endpoint: String = "—",
-    val colo: String? = null,
-)
-
-/** Результат пробы одного эндпоинта сканером. */
-data class EndpointProbe(
-    val endpoint: String,
-    val reachable: Boolean,
-    val latencyMs: Long,
-    val colo: String?,
-    val error: String?,
-)
-
-/**
- * Менеджер VPN-туннеля AmneziaWG.
- *
- * Опирается на нативный движок GoBackend из tunnel-release.aar.
- * Никаких фейковых статусов или заглушек:
- * - Если туннель поднят — VpnService реально перехватывает трафик системы.
- * - Статистика трафика (rx/tx) читается из нативного ядра AmneziaWG.
- * - Время последнего хендшейка отслеживает реальное подтверждение связи с сервером.
- */
-class LarpTunnelManager(private val context: Context) {
+/** Owns the process-wide backend and serializes all tunnel lifecycle changes. */
+class LarpTunnelManager private constructor(private val context: Context) {
 
     private val tag = "LarpTunnelManager"
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -73,6 +36,7 @@ class LarpTunnelManager(private val context: Context) {
     private val backend: GoBackend by lazy { GoBackend(context.applicationContext) }
     private val lifecycle by lazy { GoBackendLifecycle(context.applicationContext, backend) }
     private val tunnel = LarpTunnel("larp0")
+    private val statsReader by lazy { TunnelStatsReader(backend, tunnel) }
 
     private val _status = MutableStateFlow<TunnelStatus>(TunnelStatus.Down)
     val status: StateFlow<TunnelStatus> = _status.asStateFlow()
@@ -80,8 +44,7 @@ class LarpTunnelManager(private val context: Context) {
     private val _stats = MutableStateFlow(RealStats())
     val stats: StateFlow<RealStats> = _stats.asStateFlow()
 
-    private var pollJob: Job? = null
-    private var watchdogJob: Job? = null
+    private var monitorJob: Job? = null
     private var coloJob: Job? = null
 
     @Volatile
@@ -93,7 +56,7 @@ class LarpTunnelManager(private val context: Context) {
     private var lastAutoProfile = false
 
     // Ограниченное восстановление: повтор, WARP fallback, затем окончательная ошибка.
-    private var recoveryStage = 0
+    private val recoveryBudget = RecoveryBudget()
 
     // Смена физической сети (Wi-Fi <-> LTE): сокет WG привязан к умершей сети
     private var networkSwitchJob: Job? = null
@@ -102,30 +65,12 @@ class LarpTunnelManager(private val context: Context) {
     private var defaultNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     companion object {
-        /** Входящий трафик не растёт столько — считаем туннель мёртвым. */
-        private const val DEAD_WINDOW_MS = 15_000L
-
-        /**
-         * Минимальный исходящий трафик за окно тишины для критерия
-         * «шлём, но не получаем». Отфильтровывает keepalive-пакеты
-         * (PersistentKeepalive): полностью неактивный туннель шлёт
-         * ~32 байта раз в 25 секунд и не должен провоцировать
-         * ложные переподключения.
-         */
-        private const val MIN_TX_FOR_DEAD = 512L
-
-        /** Попыток подключения по тумблеру и таймаут handshake на каждую. */
         private const val CONNECT_ATTEMPTS = 3
         private const val CONNECT_ATTEMPT_TIMEOUT_MS = 12_000L
-
-        /** Таймауты trace при скане эндпоинтов: handshake может пройти на любом
-         *  anycast-IP, а вот дата-канал бывает битым — длинные таймауты дают
-         *  многосекундный застоп на таком эндпоинте. */
+        private const val PROBE_ATTEMPT_TIMEOUT_MS = 6_000L
         private const val PROBE_TRACE_TIMEOUT_MS = 3_000
-        private val TRACE_URLS = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
-            "https://www.cloudflare.com/cdn-cgi/trace",
-        )
+        private const val CONNECTION_DEADLINE_MS = 180_000L
+        private const val FALLBACK_BUDGET_MS = 120_000L
 
         /**
          * Синглтон процесса. Живой туннель должен переживать переоткрытие
@@ -169,18 +114,11 @@ class LarpTunnelManager(private val context: Context) {
                 if (prev == null || prev == route) return
                 if (_status.value !is TunnelStatus.Up) return
                 val token = commands.generation()
-                scope.launch {
-                    networkSwitchJob?.cancelAndJoin()
-                    networkSwitchJob = scope.launch {
-                        delay(1_500)
-                        if (!commands.isCurrent(token) || _status.value !is TunnelStatus.Up) return@launch
-                        ru.larp.warp.util.Diagnostics.event("WG: default route сменился, session=$token")
-                        commands.recover(token) {
-                            val cfg = lastConfigText ?: return@recover
-                            val host = lastExitHost
-                            connectionAction { startInternal(cfg, host, resetRecovery = false) }
-                        }
-                    }
+                networkSwitchJob?.cancel()
+                networkSwitchJob = scope.launch {
+                    delay(1_500)
+                    if (!commands.isCurrent(token) || _status.value !is TunnelStatus.Up) return@launch
+                    requestRecovery(token, "сменилась сеть")
                 }
             }
         }
@@ -212,13 +150,14 @@ class LarpTunnelManager(private val context: Context) {
     /** No nested queue submissions: fallback/retry belong to the same cancellable command. */
     private suspend fun <T> connectionAction(action: suspend () -> Result<T>): Result<T> = withContext(Dispatchers.IO) {
         try {
-            cancelMonitoring()
+            _status.value = TunnelStatus.Preparing
+            stopMonitoring()
             _stats.value = RealStats()
             lifecycle.down(tunnel)
-            val result = withTimeoutOrNull(180_000L) { action() }
+            val result = withTimeoutOrNull(CONNECTION_DEADLINE_MS) { action() }
                 ?: Result.failure(IllegalStateException("Подключение превысило лимит ожидания. VPN отключён."))
             if (result.isFailure) {
-                cancelMonitoring()
+                stopMonitoring()
                 lifecycle.down(tunnel)
                 _stats.value = RealStats()
                 _status.value = TunnelStatus.Failed(result.exceptionOrNull()?.message ?: "Не удалось подключиться")
@@ -226,7 +165,7 @@ class LarpTunnelManager(private val context: Context) {
             result
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
-                cancelMonitoring()
+                stopMonitoring()
                 try { lifecycle.down(tunnel) }
                 catch (cleanup: Exception) { Log.w(tag, "Cancellation cleanup failed", cleanup) }
                 finally {
@@ -237,7 +176,7 @@ class LarpTunnelManager(private val context: Context) {
             throw e
         } catch (e: Exception) {
             withContext(NonCancellable) {
-                cancelMonitoring()
+                stopMonitoring()
                 try { lifecycle.down(tunnel) } catch (cleanup: Exception) { Log.w(tag, "Cleanup failed", cleanup) }
                 _status.value = TunnelStatus.Failed(e.localizedMessage ?: "Ошибка VPN")
                 _stats.value = RealStats()
@@ -246,10 +185,9 @@ class LarpTunnelManager(private val context: Context) {
         }
     }
 
-    private suspend fun cancelMonitoring() {
-        val jobs = listOfNotNull(pollJob, watchdogJob, coloJob, networkSwitchJob)
-        pollJob = null
-        watchdogJob = null
+    private suspend fun stopMonitoring() {
+        val jobs = listOfNotNull(monitorJob, coloJob, networkSwitchJob)
+        monitorJob = null
         coloJob = null
         networkSwitchJob = null
         jobs.forEach { it.cancel() }
@@ -267,7 +205,7 @@ class LarpTunnelManager(private val context: Context) {
         var succeeded = false
         try {
             if (resetRecovery) {
-                recoveryStage = 0
+                recoveryBudget.reset()
             }
             _status.value = TunnelStatus.Preparing
 
@@ -302,7 +240,7 @@ class LarpTunnelManager(private val context: Context) {
                     break
                 }
                 Log.w(tag, "Attempt $attempt/$CONNECT_ATTEMPTS: no handshake in ${CONNECT_ATTEMPT_TIMEOUT_MS}ms")
-                ru.larp.warp.util.Diagnostics.event("WG: попытка $attempt не прошла")
+                Diagnostics.event("WG: попытка $attempt не прошла")
                 lifecycle.down(tunnel)
             }
             if (!connected) {
@@ -319,10 +257,9 @@ class LarpTunnelManager(private val context: Context) {
                 ?: config.peers.firstOrNull()?.endpoint?.orElse(null)?.host
 
             _status.value = TunnelStatus.Up(primaryEndpoint)
-            ru.larp.warp.util.Diagnostics.event("WG: туннель поднят ($primaryEndpoint)")
+            Diagnostics.event("WG: туннель поднят ($primaryEndpoint)")
             lastColo = null
-            startStatsPolling(primaryEndpoint)
-            startWatchdog()
+            startMonitoring(primaryEndpoint)
 
             // Коло узнаём постфактум через cdn-cgi/trace (см. refreshColo)
             val token = commands.generation()
@@ -362,9 +299,11 @@ class LarpTunnelManager(private val context: Context) {
         configText: String,
         candidates: List<String>,
         resetRecovery: Boolean = true,
+        skipCurrent: Boolean = false,
     ): Result<String> = withContext(Dispatchers.IO) {
+        val fallbackDeadline = android.os.SystemClock.elapsedRealtime() + FALLBACK_BUDGET_MS
         val current = WarpEndpoints.extractEndpoint(configText)
-        val direct = startInternal(
+        val direct = if (skipCurrent) Result.failure<Unit>(IllegalStateException("Текущий дата-канал не отвечает")) else startInternal(
             configText,
             expectedExitHost = null,
             attempts = 1,
@@ -375,12 +314,16 @@ class LarpTunnelManager(private val context: Context) {
             return@withContext Result.success(current ?: "—")
         }
         Log.w(tag, "Direct connect failed — auto fallback over ${candidates.size} endpoints")
-        ru.larp.warp.util.Diagnostics.event("WG: прямой коннект не прошёл, автофоллбэк по эндпоинтам")
+        Diagnostics.event("WG: прямой коннект не прошёл, автофоллбэк по эндпоинтам")
         var handshakeOnly: String? = null
         for ((index, endpoint) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
             // Текущий эндпоинт только что не ответил — не тратим на него ещё одну пробу
             if (endpoint == current) continue
+            if (android.os.SystemClock.elapsedRealtime() >= fallbackDeadline) {
+                Diagnostics.event("WG: бюджет перебора эндпоинтов исчерпан")
+                break
+            }
             _status.value = TunnelStatus.Connecting(endpoint, index + 1)
             val probe = probeEndpointInternal(configText, endpoint)
             if (!probe.reachable) continue
@@ -414,7 +357,6 @@ class LarpTunnelManager(private val context: Context) {
             }
         }
         val msg = "Ни один эндпоинт не ответил. Проверь интернет или блокировку протокола."
-        _status.value = TunnelStatus.Failed(msg)
         Result.failure(IllegalStateException(msg))
     }
 
@@ -422,7 +364,7 @@ class LarpTunnelManager(private val context: Context) {
      * Остановка туннеля.
      */
     suspend fun stop() = commands.run { withContext(NonCancellable + Dispatchers.IO) {
-        cancelMonitoring()
+        stopMonitoring()
         try {
             lifecycle.down(tunnel)
         } catch (t: Exception) {
@@ -437,96 +379,50 @@ class LarpTunnelManager(private val context: Context) {
         }
     } }
 
-    /**
-     * Вотчдог входящего трафика: стартует ровно с момента «Подключено».
-     * Критерий мёртвого туннеля — исходящий трафик активно растёт в скользящем
-     * окне DEAD_WINDOW_MS, а входящий за то же окно не пришёл ни разу:
-     * кто-то реально пользуется интернетом и не получает ответов.
-     * Оба счётчика стоят — туннель просто простаивает.
-     * Keepalive-пакеты в окно не помещаются (~32 Б каждые 25 с) и ложных
-     * срабатываний не дают.
-     * Вердикт запускает ступенчатое восстановление: ретрай тем же
-     * конфигом → автофоллбэк по эндпоинтам (только авто-WARP).
-     * Если не помогло ничего — туннель отключается с сообщением пользователю.
-     */
-    private fun startWatchdog() {
-        stopWatchdog()
+    private fun startMonitoring(endpoint: String) {
         val token = commands.generation()
-        watchdogJob = scope.launch {
-            // Запас после установления соединения: первые секунды после холодного
-            // старта дата-канал прогревается (маршруты, DNS, Go-рантайм) —
-            // преждевременный вердикт «мёртвый» убивал живеющий туннель
-            delay(4_000)
-
-            var lastRx = _stats.value.rxBytes
-            var windowStart = android.os.SystemClock.elapsedRealtime()
-            var txAtWindowStart = _stats.value.txBytes
-
-            while (isActive) {
-                delay(500)
-                val rx = _stats.value.rxBytes
-                val tx = _stats.value.txBytes
-                if (!commands.isCurrent(token) || _status.value !is TunnelStatus.Up) return@launch
-                val now = android.os.SystemClock.elapsedRealtime()
-
-                if (rx > lastRx) {
-                    // Входящий трафик идёт — туннель жив, открываем новое окно
-                    lastRx = rx
-                    windowStart = now
-                    txAtWindowStart = tx
-                    continue
-                }
-
-                // rx стоит: ждём конца окна
-                if (now - windowStart < DEAD_WINDOW_MS) continue
-
-                val txImbalance = (tx - txAtWindowStart) >= MIN_TX_FOR_DEAD
-                // Вердикт только при активном исходящем: если оба счётчика стоят,
-                // туннель просто простаивает — ретраить здоровый неактивный
-                // туннель (проба живости при этом проходит) нельзя
-                if (txImbalance) {
-                    // Статистика бэкенда бывает врёт (замирает при живом туннеле),
-                    // поэтому перед смертным приговором — активная проба:
-                    // HTTP-запрос через туннель. Прошёл — туннель жив, окно в ноль.
-                    if (!needsRecovery(tx - txAtWindowStart, now - windowStart, tunnelAliveProbe())) {
-                        lastRx = rx
-                        windowStart = android.os.SystemClock.elapsedRealtime()
-                        txAtWindowStart = tx
-                        continue
-                    }
-                    requestRecovery(token)
-                    return@launch
-                } else {
-                    // Живой простой: окно без данных, открываем новое
-                    windowStart = now
-                    txAtWindowStart = tx
-                }
-            }
-        }
-    }
-
-    private fun stopWatchdog() {
-        watchdogJob?.cancel()
-        watchdogJob = null
-    }
-
-    private fun requestRecovery(token: Long) {
-        commands.recover(token) {
-            val cfg = lastConfigText ?: return@recover
-            val exitHost = lastExitHost
-            val stage = recoveryStage++
-            ru.larp.warp.util.Diagnostics.event("WG: восстановление stage=$stage session=${commands.generation()}")
-            connectionAction {
-                when {
-                    stage >= 2 -> Result.failure(IllegalStateException("Туннель не отвечает даже после переподключения. VPN отключён."))
-                    stage == 1 && lastAutoProfile -> startWithAutoFallbackInternal(
-                        cfg, WarpEndpoints.CANDIDATES.map { it.endpoint }, resetRecovery = false,
+        recoveryBudget.connected(android.os.SystemClock.elapsedRealtime())
+        monitorJob = scope.launch(Dispatchers.IO) {
+            TunnelMonitor(
+                nowMs = android.os.SystemClock::elapsedRealtime,
+                read = statsReader::read,
+                isCurrent = { commands.isCurrent(token) && _status.value is TunnelStatus.Up },
+                publish = { sample ->
+                    _stats.value = RealStats(
+                        sample.rxBytes, sample.txBytes, sample.lastHandshakeSec, endpoint, lastColo,
                     )
-                    else -> startInternal(cfg, exitHost, resetRecovery = false)
-                }
-            }
+                },
+                probeAlive = { tunnelAliveProbe() },
+                recover = { reason -> requestRecovery(token, reason) },
+                healthy = recoveryBudget::healthy,
+                unhealthy = recoveryBudget::unhealthy,
+                missingStats = { count -> Diagnostics.event("WG: нет статистики $count секунд, session=$token") },
+            ).run()
         }
     }
+
+    private fun requestRecovery(token: Long, reason: String): Boolean = commands.recover(token) {
+        connectionAction {
+            val cfg = lastConfigText ?: return@connectionAction Result.failure<Unit>(
+                IllegalStateException("Конфигурация для восстановления потеряна. VPN отключён."),
+            )
+            val exitHost = lastExitHost
+            while (true) {
+                val stage = recoveryBudget.nextStage() ?: break
+                Diagnostics.event("WG: восстановление stage=$stage, причина=$reason, session=${commands.generation()}")
+                val result = if (stage == 1 && lastAutoProfile) {
+                    startWithAutoFallbackInternal(
+                        cfg, WarpEndpoints.CANDIDATES.map { it.endpoint }, resetRecovery = false, skipCurrent = true,
+                    )
+                } else {
+                    startInternal(cfg, exitHost, attempts = 1, quietFailure = true, resetRecovery = false)
+                }
+                if (result.isSuccess) return@connectionAction Result.success(Unit)
+                currentCoroutineContext().ensureActive()
+            }
+            Result.failure(IllegalStateException("Туннель не отвечает даже после переподключения. VPN отключён."))
+        }
+    } != null
 
     /**
      * Проба одного эндпоинта для сканера: поднимает туннель с подменённым
@@ -536,9 +432,9 @@ class LarpTunnelManager(private val context: Context) {
     suspend fun probeEndpoint(
         configText: String,
         endpoint: String,
-        handshakeTimeoutMs: Long = CONNECT_ATTEMPT_TIMEOUT_MS,
+        handshakeTimeoutMs: Long = PROBE_ATTEMPT_TIMEOUT_MS,
     ): EndpointProbe = commands.run { withContext(Dispatchers.IO) {
-        cancelMonitoring()
+        stopMonitoring()
         _status.value = TunnelStatus.Preparing
         try {
             lifecycle.down(tunnel)
@@ -554,7 +450,7 @@ class LarpTunnelManager(private val context: Context) {
     private suspend fun probeEndpointInternal(
         configText: String,
         endpoint: String,
-        handshakeTimeoutMs: Long = CONNECT_ATTEMPT_TIMEOUT_MS,
+        handshakeTimeoutMs: Long = PROBE_ATTEMPT_TIMEOUT_MS,
     ): EndpointProbe = withContext(Dispatchers.IO) {
         try {
             val adjusted = WarpEndpoints.applyEndpoint(configText, endpoint)
@@ -573,10 +469,10 @@ class LarpTunnelManager(private val context: Context) {
                 // Один ретрай: на свежеподнятом туннеле первый TLS+HTTP роундтрип
                 // иногда не успевает — без ретрая коло теряется, остаётся голый пинг.
                 val colo = try {
-                    fetchColo(urls = listOf(TRACE_URLS[0]), timeoutMs = PROBE_TRACE_TIMEOUT_MS)
+                    CloudflareTrace.probeColo(PROBE_TRACE_TIMEOUT_MS)
                         ?: let {
                             delay(200)
-                            fetchColo(urls = listOf(TRACE_URLS[0]), timeoutMs = PROBE_TRACE_TIMEOUT_MS)
+                            CloudflareTrace.probeColo(PROBE_TRACE_TIMEOUT_MS)
                         }
                 } catch (t: CancellationException) {
                     throw t
@@ -596,56 +492,13 @@ class LarpTunnelManager(private val context: Context) {
         }
     }
 
-    /**
-     * cdn-cgi/trace — только пока туннель поднят (иначе ответ придёт с прямого
-     * маршрута и покажет коло провайдера). 1.1.1.1 отвечает по IP без DNS.
-     * Возвращает пару (colo, exitIp), где exitIp — IP, под которым запрос
-     * вышел наружу (строка ip= в ответе trace).
-     */
-    private suspend fun fetchTrace(
-        urls: List<String> = TRACE_URLS,
-        timeoutMs: Int = 8_000,
-    ): Pair<String, String>? = withContext(Dispatchers.IO) {
-        for (url in urls) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val conn = URL(url).openConnection() as HttpURLConnection
-                try {
-                    conn.requestMethod = "GET"
-                    conn.connectTimeout = timeoutMs
-                    conn.readTimeout = timeoutMs
-                    if (conn.responseCode in 200..299) {
-                        val text = conn.inputStream.bufferedReader().use { it.readText() }
-                        val colo = Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
-                        val ip = Regex("^ip=(.+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)?.trim()
-                        if (colo != null && ip != null) return@withContext colo to ip
-                        if (colo != null) return@withContext colo to ""
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Exception) {
-                Log.d(tag, "Colo trace failed for $url: ${t.message}")
-            }
-        }
-        null
-    }
-
-    /** Коло (без проверки exit-IP) — используется сканером на WARP-конфиге. */
-    private suspend fun fetchColo(
-        urls: List<String> = TRACE_URLS,
-        timeoutMs: Int = 8_000,
-    ): String? = fetchTrace(urls, timeoutMs)?.first
-
     /** Активная проба живости туннеля: HTTP-запрос через туннель. */
     private suspend fun tunnelAliveProbe(): Boolean = withContext(Dispatchers.IO) {
         // Один URL и короткий таймаут: проба нужна быстро, долгий зависший
         // запрос на мёртвом дата-канале растягивает цикл вотчдога на ~30с
         val host = lastExitHost
-        val trace = fetchTrace(urls = listOf(TRACE_URLS[0]), timeoutMs = 4_000)
-        trace != null && (host == null || exitMatchesServer(host, trace.second))
+        val trace = CloudflareTrace.fetchSingle(timeoutMs = 4_000)
+        trace != null && (host == null || CloudflareTrace.exitMatchesServer(host, trace.exitIp))
     }
 
     /**
@@ -655,7 +508,7 @@ class LarpTunnelManager(private val context: Context) {
      */
     private suspend fun refreshColo(token: Long) {
         val expectedHost = lastExitHost
-        val trace = fetchTrace()
+        val trace = CloudflareTrace.fetch()
         currentCoroutineContext().ensureActive()
         if (!commands.isCurrent(token) || _status.value !is TunnelStatus.Up) return
         if (trace == null) {
@@ -666,7 +519,7 @@ class LarpTunnelManager(private val context: Context) {
         val trusted = if (expectedHost == null) {
             true // WARP: AllowedIPs = 0.0.0.0/0, утечка невозможна
         } else {
-            val matches = exitMatchesServer(expectedHost, exitIp)
+            val matches = CloudflareTrace.exitMatchesServer(expectedHost, exitIp)
             if (!matches) {
                 Log.w(tag, "Colo untrusted: trace exit $exitIp != server $expectedHost, traffic leaks past tunnel")
             }
@@ -681,88 +534,15 @@ class LarpTunnelManager(private val context: Context) {
         }
     }
 
-    /**
-     * Сверяет exit-IP из trace с сервером из Endpoint конфига.
-     * Совпадение означает, что трафик действительно выходит через VPN-сервер,
-     * и коло можно считать реальной точкой обработки.
-     */
-    private fun exitMatchesServer(expectedHost: String, exitIp: String): Boolean {
-        if (exitIp.isEmpty()) return false
-        return runCatching {
-            java.net.InetAddress.getAllByName(expectedHost).any { it.hostAddress == exitIp }
-        }.getOrDefault(false)
-    }
-
-    fun getEngineVersion(): String {
-        return runCatching { backend.version }.getOrDefault("AmneziaWG 3.1")
-    }
-
     private suspend fun waitForHandshake(timeoutMs: Long): Boolean {
-        val startTime = android.os.SystemClock.elapsedRealtime()
-        while (android.os.SystemClock.elapsedRealtime() - startTime < timeoutMs) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            currentCoroutineContext().ensureActive()
+            if (statsReader.handshakeSeen()) return true
             delay(250)
-            try {
-                val rawStats = runCatching { backend.getStatistics(tunnel) }.getOrNull()
-                val lastHandshake = readHandshake(rawStats)
-                val rx = rawStats?.totalRx() ?: 0L
-
-                if (handshakeConfirmed(lastHandshake)) {
-                    Log.i(tag, "Handshake confirmed! lastHandshakeSec=$lastHandshake, rxBytes=$rx")
-                    return true
-                }
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Exception) {
-                Log.w(tag, "Handshake check tick error", t)
-            }
         }
         return false
     }
-
-    private fun startStatsPolling(endpoint: String) {
-        stopStatsPolling()
-        val token = commands.generation()
-        pollJob = scope.launch {
-            while (isActive) {
-                delay(1000)
-                // Статистика и хендшейк опрашиваются независимо: сбой одного
-                // не должен замораживать показания счётчиков
-                val rawStats = runCatching { backend.getStatistics(tunnel) }.getOrNull()
-                val lastHandshake = readHandshake(rawStats)
-                currentCoroutineContext().ensureActive()
-                if (!commands.isCurrent(token) || _status.value !is TunnelStatus.Up) return@launch
-                if (runCatching { backend.getState(tunnel) }.getOrNull() == Tunnel.State.DOWN) {
-                    // Only our backend state establishes ownership; another VPN's
-                    // onLost event must never stop/reclaim a new LARP session.
-                    commands.recover(token) {
-                        connectionAction<Unit> { Result.failure(IllegalStateException("VPN-служба остановлена системой или другим клиентом.")) }
-                    }
-                    return@launch
-                }
-                if (rawStats == null) {
-                    Log.w(tag, "Stats poll failed, keeping last values")
-                    continue
-                }
-                _stats.value = RealStats(
-                    rxBytes = rawStats.totalRx(),
-                    txBytes = rawStats.totalTx(),
-                    lastHandshakeSec = lastHandshake,
-                    endpoint = endpoint,
-                    colo = lastColo,
-                )
-            }
-        }
-    }
-
-    private fun stopStatsPolling() {
-        pollJob?.cancel()
-        pollJob = null
-    }
-
-    private fun readHandshake(stats: Statistics?): Long = latestHandshakeSeconds(
-        runCatching { backend.getLastHandshake(tunnel) }.getOrDefault(-1L),
-        stats?.peers()?.mapNotNull { stats.peer(it)?.latestHandshakeEpochMillis() } ?: emptyList(),
-    )
 
     private class LarpTunnel(private val tunnelName: String) : Tunnel {
         override fun getName(): String = tunnelName
