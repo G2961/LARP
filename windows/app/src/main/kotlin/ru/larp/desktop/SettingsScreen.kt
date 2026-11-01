@@ -863,6 +863,15 @@ private fun EndpointSection(viewModel: LarpViewModel) {
             "колокации, если она доступна. Например, ARN-узел не имеет такой фильтрации, поэтому " +
             "Telegram-трафик через него проходит нормально.",
     )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = "Пинг — ICMP до хоста, UDP-порт он не проверяет; доступность порта " +
+            "показывает только реальное подключение.",
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        color = SettingsPalette.TextTertiary,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
     AnimatedVisibility(
         visible = !endpointSelectable,
         enter = fadeIn() + expandVertically(),

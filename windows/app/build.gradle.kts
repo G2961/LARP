@@ -31,6 +31,8 @@ dependencies {
 }
 
 tasks.test {
+    // ReleaseBaselineTest reads source bytes in addition to compiled classes.
+    inputs.dir("src/main/kotlin")
     testLogging {
         events("passed", "skipped", "failed")
     }
@@ -47,6 +49,8 @@ compose.desktop {
         jvmArgs("-Dlarp.version=${project.version}")
 
         nativeDistributions {
+            // Build beside a running portable client without deleting its files.
+            providers.gradleProperty("larp.packageDir").orNull?.let { outputBaseDir.set(file(it)) }
             packageName = "LARP"
             packageVersion = releaseVersion.getProperty("windowsPackageVersion")
             windows {

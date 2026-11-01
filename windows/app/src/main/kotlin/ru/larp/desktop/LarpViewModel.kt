@@ -42,6 +42,7 @@ class LarpViewModel(
     val profileStore: ProfileStore = ProfileStore(),
     val serviceTunnel: ServiceTunnel = ServiceTunnel(scope),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
 
     val profiles: StateFlow<List<Profile>> = profileStore.profilesFlow
@@ -175,51 +176,68 @@ class LarpViewModel(
     private fun startWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = scope.launch(ioDispatcher) {
-            delay(4_000)
-
-            var lastRx = _stats.value.downKb
-            var windowStart = System.currentTimeMillis()
-            var txAtWindowStart = _stats.value.upKb
+            val monitor = DataChannelMonitor(monotonicMs(), serviceTunnel.stats.value)
+            var endpointCommitted = false
 
             while (isActive && _toggleState.value == ToggleState.ON) {
                 delay(1_000)
-                val rx = _stats.value.downKb
-                val tx = _stats.value.upKb
-                val now = System.currentTimeMillis()
+                val before = serviceTunnel.stats.value
+                // Эндпоинт запоминаем ТОЛЬКО когда через него реально пошли
+                // данные: handshake сам по себе ничего не доказывает.
+                if (!endpointCommitted && before.rxBytes > 0) {
+                    endpointCommitted = true
+                    commitWorkingEndpoint()
+                }
+                val level = monitor.probeLevel(monotonicMs(), before)
+                if (level == ProbeLevel.NONE) continue
+                val alive = serviceTunnel.isDataChannelAlive(level)
+                kotlin.coroutines.coroutineContext.ensureActive()
+                val after = serviceTunnel.currentPayloadSnapshot()
+                val reconnect = monitor.finishProbe(monotonicMs(), before.rxBytes, after, alive)
+                serviceTunnel.logDataChannelDecision(level, monitor.failureCount(), alive, before.rxBytes, after.rxBytes, reconnect)
+                if (!reconnect) continue
 
-                if (rx > lastRx + 0.2f) {
-                    lastRx = rx
-                    windowStart = now
-                    txAtWindowStart = tx
+                // Дата-канал не отвечает — переподключаемся, пропуская текущий эндпоинт
+                val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
+                if (active?.source != WarpRegistrar.AUTO_SOURCE) {
+                    monitor.defer(monotonicMs(), 15_000)
                     continue
                 }
-
-                val timePassed = now - windowStart
-                val txGrown = (tx - txAtWindowStart) > 2.0f
-
-                if (timePassed > 4_000 && txGrown) {
-                    val alive = serviceTunnel.isDataChannelAlive()
-                    if (alive) {
-                        windowStart = now
-                        txAtWindowStart = tx
-                        continue
-                    }
-
-                    // Дата-канал не отвечает — переподключаемся, пропуская текущий эндпоинт
-                    val active = profiles.value.firstOrNull { it.id == activeProfileId.value }
-                    if (active?.source == WarpRegistrar.AUTO_SOURCE) {
-                        // Очередь команд принадлежит UI; старый watchdog не должен
-                        // оживлять туннель после пользовательского отключения.
-                        scope.launch {
-                            if (requestedUp == null && _toggleState.value == ToggleState.ON) {
-                                _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
-                                startConnection(skipEndpoint = currentEndpoint)
-                            }
-                        }
-                        break
+                val failed = currentEndpoint
+                val ordered = if (failed == null) emptyList()
+                else serviceTunnel.recoveryEndpoints(
+                    WarpEndpoints.attemptOrder(warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT, failed),
+                    failed,
+                )
+                if (ordered.isEmpty()) {
+                    // Все кандидаты — тот же узел: не рвём сессию вхолостую.
+                    serviceTunnel.logWatchdogNoAlternative(failed)
+                    monitor.defer(monotonicMs(), 30_000)
+                    continue
+                }
+                // Очередь команд принадлежит UI; старый watchdog не должен
+                // оживлять туннель после пользовательского отключения.
+                scope.launch {
+                    if (requestedUp == null && _toggleState.value == ToggleState.ON) {
+                        serviceTunnel.logWatchdogReconnect(failed)
+                        _errorMessage.value = "Дата-канал не отвечает, пробую другой порт..."
+                        startConnection(skipEndpoint = failed)
                     }
                 }
+                break
             }
+        }
+    }
+
+    private suspend fun commitWorkingEndpoint() {
+        val active = profiles.value.firstOrNull { it.id == activeProfileId.value } ?: return
+        if (active.source != WarpRegistrar.AUTO_SOURCE) return
+        val endpoint = currentEndpoint ?: return
+        val chosen = warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT
+        if (endpoint == chosen) return
+        runCatching {
+            profileStore.setWarpEndpoint(endpoint)
+            serviceTunnel.logEndpointCommit(endpoint)
         }
     }
 
@@ -258,7 +276,10 @@ class LarpViewModel(
 
             val chosen = warpEndpoint.value ?: WarpRegistrar.DEFAULT_ENDPOINT
             val endpoints: List<String?> =
-                if (isAuto) WarpEndpoints.attemptOrder(chosen, skipEndpoint) else listOf(null)
+                if (isAuto) {
+                    val candidates = WarpEndpoints.attemptOrder(chosen, skipEndpoint)
+                    if (skipEndpoint == null) candidates else serviceTunnel.recoveryEndpoints(candidates, skipEndpoint)
+                } else listOf(null)
             val attempts = endpoints.map { ServiceTunnel.ConnectAttempt(it, buildConf(it)) }
 
             // Сразу CONNECTING: «Подключено» появится только после реального handshake
@@ -266,17 +287,18 @@ class LarpViewModel(
             _connectAttempt.value = _connectAttempt.value + 1
 
             val winner = serviceTunnel.connectWithFallback(attempts, handshakeTimeoutMs = 7_000) { index, attempt ->
-                if (index > 0 && attempt.endpoint != null) {
-                    _errorMessage.value = "Нет ответа, пробую ${attempt.endpoint}..."
+                if (index > 0) {
+                    _connectAttempt.value = _connectAttempt.value + 1
+                    _errorMessage.value = if (attempt.endpoint != null) {
+                        "Повторная попытка: ${attempt.endpoint}..."
+                    } else "Повторяю запуск туннеля..."
                 }
             }
             if (winner != null) {
                 currentEndpoint = winner.endpoint
                 _errorMessage.value = null
-                // Запоминаем ТОЛЬКО рабочий эндпоинт (неудачные попытки не сохраняем)
-                if (isAuto && winner.endpoint != null && winner.endpoint != chosen) {
-                    runCatching { profileStore.setWarpEndpoint(winner.endpoint) }
-                }
+                // Запоминание эндпоинта перенесено в watchdog: оно происходит
+                // только после подтверждённого payload-трафика (см. commitWorkingEndpoint).
             }
         }
     }

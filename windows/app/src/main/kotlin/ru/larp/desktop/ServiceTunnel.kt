@@ -18,7 +18,10 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardOpenOption
+import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface TunnelStatus {
     data object Down : TunnelStatus
@@ -64,6 +67,14 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     private var detectedColo: String? = null
     @Volatile
     private var lastGoodStats = TunnelStats()
+    private var lastProtocolStats = TunnelStats()
+    private var engineWarmedUp = false
+    private val handshakeWaiter = HandshakeWaiter()
+    private val uapiStats = NativeUapiStats()
+    private val interfaceTraffic = WindowsInterfaceTraffic()
+    private val payloadAccounting = PayloadTrafficAccounting()
+    private val endpointAliases = ObservedEndpointAliases()
+    private val logLock = Any()
 
     val programData: Path = Paths.get(System.getenv("ProgramData") ?: "C:\\ProgramData", "LARP")
     private val confPath: Path = programData.resolve("larp.conf")
@@ -81,10 +92,10 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     data class ConnectAttempt(val endpoint: String?, val conf: String)
 
     /**
-     * Запускает службу и ждёт РЕАЛЬНЫЙ handshake. «Up» выставляется только после
-     * него; если за [handshakeTimeoutMs] ответа нет, служба перезапускается со
-     * следующим конфигом (install-скрипт сам делает stop перед start, отдельный
-     * disconnect не нужен). Возвращает удачную попытку или null (статус Failed).
+     * Одна команда подключения: готовность UAPI, handshake, до двух проходов
+     * по исходным конфигам. На холодном движке handshake получает до 15с;
+     * установка/готовность службы не съедает его бюджет. HTTP не является
+     * условием подключения. Возвращает удачную попытку или окончательный Failed.
      */
     suspend fun connectWithFallback(
         attempts: List<ConnectAttempt>,
@@ -96,71 +107,156 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             _status.value = TunnelStatus.Connecting
             // чистим устаревшую статистику прошлой сессии
             lastGoodStats = TunnelStats()
+            lastProtocolStats = TunnelStats()
+            payloadAccounting.reset(interfaceTraffic.read(includeInactive = true))
             _stats.value = TunnelStats()
             detectedColo = null
             var winner: ConnectAttempt? = null
             var failure: String? = null
+            var startRequested = false
+            var lastResult = HandshakeResult.HANDSHAKE_TIMEOUT
+            val operationStart = System.nanoTime()
+            connectionLog("connect begin candidates=${attempts.size} cold=${!engineWarmedUp}")
             try {
                 val conflicts = findConflictingTunnels()
                 if (conflicts.isNotEmpty()) {
                     error("Обнаружен другой активный VPN (${conflicts.first()}). Отключите его в клиенте AmneziaWG/WireGuard перед запуском LARP, иначе они зацикливают трафик друг через друга.")
                 }
+                connectionLog("preflight finished afterMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - operationStart)}")
                 val assets = resolveAssets()
                     ?: error("Не найдены файлы туннеля (larp-helper.exe, tunnel.dll, wintun.dll) — переустанови приложение.")
-                for ((i, attempt) in attempts.withIndex()) {
-                    ensureActive()
-                    onAttempt(i, attempt)
-                    val sinceSec = System.currentTimeMillis() / 1000
-                    startService(attempt.conf, assets)
-                    if (waitHandshake(sinceSec, handshakeTimeoutMs)) {
-                        winner = attempt
-                        break
-                    }
-                }
+                winner = runConnectionAttempts(
+                    attempts = attempts,
+                    onAttempt = { index, attempt ->
+                        val endpoint = attempt.endpoint ?: WarpEndpoints.extractEndpoint(attempt.conf) ?: "unknown"
+                        connectionLog("attempt=${index + 1}/${attempts.size * 2} endpoint=$endpoint")
+                        onAttempt(index, attempt)
+                    },
+                    startAndWait = { attempt ->
+                        lastGoodStats = TunnelStats()
+                        lastProtocolStats = TunnelStats()
+                        payloadAccounting.reset(interfaceTraffic.read(includeInactive = true))
+                        _stats.value = TunnelStats()
+                        detectedColo = null
+                        val sinceSec = System.currentTimeMillis() / 1000
+                        startRequested = true
+                        try {
+                            startService(attempt.conf, assets)
+                        } catch (t: RetryableTunnelStartException) {
+                            connectionLog("service start failed: ${t.message}")
+                            throw t
+                        }
+                        val cold = !engineWarmedUp
+                        val budget = if (cold) maxOf(handshakeTimeoutMs, 15_000) else handshakeTimeoutMs
+                        waitHandshake(sinceSec, budget, if (cold) 30_000 else 10_000, if (cold) 0 else 5_000)
+                    },
+                    onResult = { index, attempt, result ->
+                        lastResult = result
+                        endpointAliases.record(attempt.endpoint, lastProtocolStats.endpoint)
+                        connectionLog("attempt=${index + 1} result=$result resolvedEndpoint=${lastProtocolStats.endpoint} handshakeSec=${lastProtocolStats.lastHandshakeSec} wireRx=${lastProtocolStats.rxBytes} wireTx=${lastProtocolStats.txBytes} payloadRx=${lastGoodStats.rxBytes} payloadTx=${lastGoodStats.txBytes} elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - operationStart)}")
+                    },
+                )
                 if (winner == null) {
                     stopService()
-                    failure = "Нет ответа от VPN-узла (handshake не пришёл). Возможно, UDP блокируется провайдером."
+                    failure = when (lastResult) {
+                        HandshakeResult.ENGINE_TIMEOUT -> "Движок туннеля не подготовился после повторных попыток. Подробности в журнале connection.log."
+                        HandshakeResult.START_FAILED, HandshakeResult.SERVICE_STOPPED -> "Служба туннеля не смогла запуститься после повторных попыток. Проверьте конфигурацию и журнал connection.log."
+                        else -> "VPN-узел не ответил после повторных попыток (handshake не пришёл). Возможно, UDP блокируется провайдером."
+                    }
+                } else {
+                    ensureActive()
+                    _status.value = TunnelStatus.Up
+                    checkColoTrace()
                 }
             } catch (t: kotlinx.coroutines.CancellationException) {
+                connectionLog("connect cancelled")
+                if (startRequested) withContext(NonCancellable) { runCatching { stopService() } }
+                _status.value = TunnelStatus.Down
                 throw t
             } catch (t: Throwable) {
+                winner = null
                 failure = t.message ?: "Не удалось запустить туннель"
-                withContext(NonCancellable) { runCatching { stopService() } }
+                connectionLog("connect error: $failure")
+                if (startRequested) withContext(NonCancellable) { runCatching { stopService() } }
             }
-            if (winner != null) {
-                _status.value = TunnelStatus.Up
-            } else if (failure != null) {
+            if (failure != null) {
                 _status.value = TunnelStatus.Failed(failure)
             }
+            connectionLog("connect finished status=${_status.value}")
             winner
         }
     }
 
-    /** Ждёт handshake, случившийся ПОСЛЕ [sinceSec]. Сам подталкивает трафик, т.к. WG хэндшейкится лишь при первом пакете. */
-    private suspend fun waitHandshake(sinceSec: Long, timeoutMs: Long): Boolean = coroutineScope {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        val kick = launch(Dispatchers.IO) {
-            delay(800)
-            val colo = fetchColo()
-            ensureActive()
-            colo?.let { detectedColo = it }
-        }
+    /** Wait for fresh UAPI before starting the handshake timer and the original traffic probe. */
+    private suspend fun waitHandshake(sinceSec: Long, timeoutMs: Long, engineReadyTimeoutMs: Long, retryGraceMs: Long): HandshakeResult = coroutineScope {
+        val started = System.nanoTime()
+        var kick: Job? = null
+        var directUapi = false
+        val activeProbe = AtomicReference<java.net.HttpURLConnection?>()
         try {
-            while (System.currentTimeMillis() < deadline) {
-                if (!queryServiceRunning()) return@coroutineScope false
-                val s = readStats()
-                _stats.value = s.copy(colo = detectedColo)
-                if (s.lastHandshakeSec >= sinceSec - 2) return@coroutineScope true
-                delay(400)
-            }
-            false
+            handshakeWaiter.await(
+                sinceSec = sinceSec,
+                handshakeTimeoutMs = timeoutMs,
+                engineReadyTimeoutMs = engineReadyTimeoutMs,
+                retryGraceMs = retryGraceMs,
+                onSoftRetry = {
+                    connectionLog("handshake delayed; soft retry same session endpoint=${lastProtocolStats.endpoint} graceMs=$retryGraceMs wireRx=${lastProtocolStats.rxBytes} wireTx=${lastProtocolStats.txBytes}")
+                },
+                observe = {
+                    val running = queryServiceRunning()
+                    val direct = if (running) uapiStats.read() else null
+                    if (direct != null) directUapi = true
+                    StartupObservation(running, direct ?: if (running) readCurrentStats() else null)
+                },
+                onStats = { stats ->
+                    lastProtocolStats = stats
+                    lastGoodStats = payloadStats(stats, readCurrentStats())
+                    _stats.value = lastGoodStats.copy(colo = detectedColo)
+                },
+                onReady = {
+                    engineWarmedUp = true
+                    connectionLog("engine ready source=${if (directUapi) "uapi" else "stats.txt"} afterMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)} handshakeBudgetMs=$timeoutMs")
+                    kick = launch(Dispatchers.IO) {
+                        delay(800)
+                        while (isActive) {
+                            val colo = fetchColo(activeProbe)
+                            ensureActive()
+                            colo?.let { detectedColo = it }
+                            delay(1_200)
+                        }
+                    }
+                },
+            )
         } finally {
-            kick.cancel()
+            kick?.cancel()
+            runCatching { activeProbe.getAndSet(null)?.disconnect() }
         }
     }
 
     private suspend fun startService(confText: String, assets: Path) {
         Files.createDirectories(programData)
+        val command = serviceCommand()
+        val reusable = WindowsTunnelService.openReusable(command, ::connectionLog)
+        if (reusable != null) {
+            try {
+                reusable.use { session ->
+                    if (installedAssetsMatch(assets, binDir)) {
+                        connectionLog("start path=native-reuse (installed binaries unchanged)")
+                        session.stopAndWait()
+                        payloadAccounting.reset(interfaceTraffic.read(includeInactive = true))
+                        Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
+                        Files.deleteIfExists(statsPath)
+                        session.startAndWait()
+                        connectionLog("service running")
+                        return
+                    }
+                }
+            } catch (t: com.sun.jna.platform.win32.Win32Exception) {
+                if (t.errorCode != 5) throw t
+                connectionLog("native start access denied operation=${(t as? NativeServiceFailure)?.operation ?: "unknown"} detail=${t.message}; using existing UAC path")
+            }
+        }
+        connectionLog("start path=installer/UAC (setup, changed binaries or missing native permissions)")
         Files.write(confPath, confText.toByteArray(Charsets.UTF_8))
 
 
@@ -198,7 +294,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             append("if (\$LASTEXITCODE -ne 0) { Stop-Transcript; exit 1 }\n")
             append("try { Start-Service LARP -ErrorAction Stop } catch {\n")
             append("  if (-not (Get-Service LARP | Where-Object { \$_.Status -eq 'Running' })) {\n")
-            append("    Stop-Transcript; exit 1\n")
+            append("    Stop-Transcript; exit 2\n")
             append("  }\n")
             append("}\n")
             append("Stop-Transcript\n")
@@ -211,6 +307,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         // "& script.ps1" файла до хоста не доезжали. "exit N" на
         // верхнем уровне -Command хост возвращает честно.
         val output = runElevatedScript(script, 90)
+        if (output.exit == 2) {
+            throw RetryableTunnelStartException("Служба не запустилась. ${readTextTail(installLog, 8)}")
+        }
         if (output.exit != 0) {
             error("Установка службы не удалась (exit=${output.exit}). ${output.text.take(500)}")
         }
@@ -232,20 +331,25 @@ class ServiceTunnel(private val scope: CoroutineScope) {
             }.getOrDefault("")
             val tail = readTextTail(installLog, 15) + "\n" +
                 readTextTail(helperLog, 15) + "\n" + query
-            error("Служба LARP не перешла в Running за 45с. ${tail.take(1500)}")
+            throw RetryableTunnelStartException("Служба LARP не перешла в Running за 45с. ${tail.take(1500)}")
         }
+        connectionLog("service running")
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             withContext(NonCancellable) {
                 traceJob?.cancel()
+                connectionLog("disconnect requested")
                 try {
                     stopService()
                     detectedColo = null
                     lastGoodStats = TunnelStats()
+                    lastProtocolStats = TunnelStats()
+                    payloadAccounting.reset()
                     _stats.value = TunnelStats()
                     _status.value = TunnelStatus.Down
+                    connectionLog("disconnect completed")
                 } catch (t: Throwable) {
                     _status.value = TunnelStatus.Failed(t.message ?: "Не удалось остановить туннель")
                 }
@@ -268,7 +372,20 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
     """.trimIndent() + "\n"
 
-    private fun stopService() {
+    private suspend fun stopService() {
+        val reusable = WindowsTunnelService.openReusable(serviceCommand(), ::connectionLog)
+        if (reusable != null) {
+            try {
+                reusable.use { session ->
+                    session.stopAndWait()
+                    Files.deleteIfExists(statsPath)
+                    return
+                }
+            } catch (t: com.sun.jna.platform.win32.Win32Exception) {
+                if (t.errorCode != 5) throw t
+                connectionLog("native stop access denied operation=${(t as? NativeServiceFailure)?.operation ?: "unknown"} detail=${t.message}; using existing UAC path")
+            }
+        }
         val script = "\$ErrorActionPreference = 'Stop'\n" + serviceStopScript() +
             "Remove-Item '${statsPath.toString().replace("'", "''")}' -Force -ErrorAction SilentlyContinue\nexit 0"
         val output = runElevatedScript(script, 90)
@@ -293,6 +410,8 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         val running = queryServiceRunning()
         val s = if (running) readStats() else {
             lastGoodStats = TunnelStats()
+            lastProtocolStats = TunnelStats()
+            payloadAccounting.reset()
             TunnelStats()
         }
         if (_status.value !is TunnelStatus.Failed) {
@@ -333,8 +452,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
         }
     }
 
-    private fun fetchTrace(): String? = runCatching {
+    private fun fetchTrace(activeProbe: AtomicReference<java.net.HttpURLConnection?>? = null): String? = runCatching {
         val conn = java.net.URI("https://1.1.1.1/cdn-cgi/trace").toURL().openConnection() as java.net.HttpURLConnection
+        activeProbe?.set(conn)
         try {
             conn.connectTimeout = 3_000
             conn.readTimeout = 3_000
@@ -343,17 +463,87 @@ class ServiceTunnel(private val scope: CoroutineScope) {
                 conn.inputStream.bufferedReader().use { it.readText() }
             } else null
         } finally {
+            activeProbe?.compareAndSet(conn, null)
             conn.disconnect()
         }
     }.getOrNull()
 
-    private fun fetchColo(): String? = fetchTrace()?.let { text ->
+    private fun fetchColo(activeProbe: AtomicReference<java.net.HttpURLConnection?>? = null): String? = fetchTrace(activeProbe)?.let { text ->
         Regex("^colo=(\\w+)$", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)
     }
 
-    suspend fun isDataChannelAlive(): Boolean = withContext(Dispatchers.IO) {
-        fetchTrace() != null
+    /** LIGHT: TCP reachability for idle tunnels. FULL: real application data
+     * must flow — a handshake-capable endpoint may still drop payload, and a
+     * TCP handshake alone cannot prove that large packets survive.
+     */
+    internal suspend fun isDataChannelAlive(level: ProbeLevel): Boolean = withContext(Dispatchers.IO) {
+        val before = _stats.value
+        val local = runCatching { tunnelProbeIpv4(Files.readString(confPath)) }.getOrNull()
+        if (local == null) {
+            connectionLog("data probe level=$level unavailable: no numeric tunnel IPv4 source")
+            return@withContext false
+        }
+        val results = mutableListOf<String>()
+        val targets = listOf("1.1.1.1", "1.0.0.1")
+        if (level == ProbeLevel.LIGHT) {
+            for (host in targets) {
+                ensureActive()
+                val reachable = runCatching {
+                    java.net.Socket(java.net.Proxy.NO_PROXY).use { socket ->
+                        socket.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName(local), 0))
+                        socket.connect(java.net.InetSocketAddress(java.net.InetAddress.getByName(host), 443), 1500)
+                    }
+                    true
+                }.getOrDefault(false)
+                results += "$host:443=$reachable"
+                if (reachable) {
+                    connectionLog("data probe level=LIGHT reachable source=$local targets=${results.joinToString(",")}")
+                    return@withContext true
+                }
+            }
+        } else {
+            for (host in targets) {
+                ensureActive()
+                val bytes = httpGetThroughTunnel(local, host, minBytes = 2048)
+                results += "$host:80bytes=$bytes"
+                if (bytes >= 2048) {
+                    connectionLog("data probe level=FULL reachable source=$local targets=${results.joinToString(",")} payloadRx=${before.rxBytes}->${_stats.value.rxBytes}")
+                    return@withContext true
+                }
+            }
+        }
+        connectionLog("data probe level=$level failed source=$local targets=${results.joinToString(",")} payloadRx=${before.rxBytes}->${_stats.value.rxBytes} payloadTx=${before.txBytes}->${_stats.value.txBytes}")
+        false
     }
+
+    /** Plain HTTP GET bound to the tunnel address, no DNS and no proxy. Stops
+     * after [minBytes] and returns whatever arrived, so the log distinguishes
+     * total loss from partial (large-packet) loss.
+     */
+    private fun httpGetThroughTunnel(source: String, host: String, minBytes: Int): Int = runCatching {
+        var total = 0
+        java.net.Socket(java.net.Proxy.NO_PROXY).use { socket ->
+            socket.soTimeout = 2500
+            socket.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName(source), 0))
+            socket.connect(java.net.InetSocketAddress(java.net.InetAddress.getByName(host), 80), 1500)
+            socket.getOutputStream().apply {
+                write("GET / HTTP/1.1\r\nHost: $host\r\nConnection: close\r\nUser-Agent: larp-probe\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                flush()
+            }
+            val input = socket.getInputStream()
+            val buffer = ByteArray(4096)
+            while (total < minBytes) {
+                val read = try {
+                    input.read(buffer, 0, buffer.size)
+                } catch (_: java.net.SocketTimeoutException) {
+                    break
+                }
+                if (read <= 0) break
+                total += read
+            }
+        }
+        total
+    }.getOrDefault(0)
 
     suspend fun probeCandidate(endpoint: String): EndpointProbe = withContext(Dispatchers.IO) {
         val rawHost = endpoint.substringBeforeLast(':').removeSurrounding("[", "]")
@@ -391,6 +581,7 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     }
 
     private fun queryServiceRunning(): Boolean {
+        WindowsTunnelService.isRunning()?.let { return it }
         val state = runCatching {
             val shell = ProcessBuilder("sc.exe", "query", "LARP").redirectErrorStream(true).start()
             val text = shell.inputStream.bufferedReader().readText()
@@ -401,24 +592,65 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     }
 
     private fun readStats(): TunnelStats {
-        return runCatching {
-            if (!Files.isRegularFile(statsPath)) return lastGoodStats
-            val lines = Files.readAllLines(statsPath)
-            val rx = lines.getOrNull(0)?.toLongOrNull()
-            val tx = lines.getOrNull(1)?.toLongOrNull()
-            if (rx != null && tx != null) {
-                lastGoodStats = TunnelStats(
-                    rxBytes = rx,
-                    txBytes = tx,
-                    lastHandshakeSec = lines.getOrNull(2)?.toLongOrNull() ?: lastGoodStats.lastHandshakeSec,
-                    endpoint = lines.getOrNull(3)?.takeIf { it.isNotBlank() } ?: lastGoodStats.endpoint,
-                )
+        val file = readCurrentStats()
+        lastGoodStats = payloadStats(mergeSessionMetadata(file, lastGoodStats), file)
+        return lastGoodStats
+    }
+
+    private fun payloadStats(metadata: TunnelStats, helper: TunnelStats?): TunnelStats {
+        val totals = payloadAccounting.sample(interfaceTraffic.read(), helper)
+        return metadata.copy(rxBytes = totals.rxBytes, txBytes = totals.txBytes)
+    }
+
+    internal suspend fun currentPayloadSnapshot(): TunnelStats = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            val snapshot = readStats().copy(colo = detectedColo)
+            _stats.value = snapshot
+            snapshot
+        }
+    }
+
+    private fun readCurrentStats(): TunnelStats? = runCatching {
+        if (!Files.isRegularFile(statsPath)) return null
+        parseCurrentStats(Files.readAllLines(statsPath))
+    }.getOrNull()
+
+    private fun connectionLog(message: String) {
+        runCatching {
+            synchronized(logLock) {
+                val directory = Store.appDir.resolve("logs")
+                Files.createDirectories(directory)
+                Files.writeString(directory.resolve("connection.log"), "${Instant.now()} pid=${ProcessHandle.current().pid()} ${message.replace('\n', ' ').replace('\r', ' ')}\n",
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND)
             }
-            lastGoodStats
-        }.getOrDefault(lastGoodStats)
+        }
+    }
+
+    internal fun logWatchdogReconnect(endpoint: String?) {
+        endpointAliases.record(endpoint, _stats.value.endpoint)
+        connectionLog("watchdog confirmed data-channel failure; reconnect from=${endpoint ?: "unknown"} resolved=${_stats.value.endpoint} payloadRx=${_stats.value.rxBytes} payloadTx=${_stats.value.txBytes}")
+    }
+
+    internal fun recoveryEndpoints(candidates: List<String>, failed: String): List<String> {
+        val ordered = endpointAliases.recoveryOrder(candidates, failed, _stats.value.endpoint)
+        connectionLog("recovery exclude=$failed resolved=${_stats.value.endpoint} candidates=${ordered.joinToString(",")}")
+        return ordered
+    }
+
+    internal fun logDataChannelDecision(level: ProbeLevel, failures: Int, reachable: Boolean, beforeRx: Long, afterRx: Long, reconnect: Boolean) {
+        connectionLog("watchdog check level=$level failures=$failures reachable=$reachable payloadRx=$beforeRx->$afterRx reconnect=$reconnect counterSource=${payloadAccounting.sourceName()}")
+    }
+
+    internal fun logWatchdogNoAlternative(endpoint: String?) {
+        connectionLog("watchdog no alternative endpoint to recover from=${endpoint ?: "unknown"} resolved=${_stats.value.endpoint}; keeping session")
+    }
+
+    internal fun logEndpointCommit(endpoint: String) {
+        connectionLog("endpoint remembered after payload proof endpoint=$endpoint")
     }
 
     private fun findConflictingTunnels(): List<String> = runCatching {
+        WindowsTunnelService.runningTunnels()?.let { return it }
         val p = ProcessBuilder(
             "powershell", "-NoProfile", "-Command",
             "Get-Service | Where-Object { (\$_.Name -like 'AmneziaWGTunnel$*' -or \$_.Name -like 'WireGuardTunnel$*') -and \$_.Status -eq 'Running' } | Select-Object -ExpandProperty DisplayName"
@@ -432,6 +664,8 @@ class ServiceTunnel(private val scope: CoroutineScope) {
 
     /** Элевация: скрипт выполняется в повышенном powershell через -EncodedCommand. */
     private fun runElevatedScript(script: String, timeoutSec: Long): Output {
+        val native = WindowsElevation.run(script, timeoutSec)
+        if (native != null) return Output(native.exit, native.message)
         val encoded = java.util.Base64.getEncoder()
             .encodeToString(script.toByteArray(Charsets.UTF_16LE))
         // -Wait -PassThru + exit: без них exit-код дочернего процесса
@@ -457,6 +691,9 @@ class ServiceTunnel(private val scope: CoroutineScope) {
     }.getOrDefault("")
 
     private class Output(val exit: Int, val text: String)
+
+    private fun serviceCommand(): String =
+        "${binDir.resolve("larp-helper.exe")} -confFile $confPath -name LARP -stats $statsPath -log $helperLog"
 
     /** Папка с бинарниками туннеля: рядом с exe приложения или его родителем. */
     private fun resolveAssets(): Path? {
