@@ -34,6 +34,7 @@ object Diagnostics {
 
     /** Событие в app.log с таймстампом. Потокобезопасно. */
     fun event(message: String) {
+        android.util.Log.i("LarpDiagnostics", message)
         synchronized(lock) {
             val file = logFile ?: return
             runCatching {

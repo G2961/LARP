@@ -117,4 +117,4 @@ build-all.cmd
 При включённом LARP запустите `powershell -NoProfile -ExecutionPolicy Bypass -File .\diagnose-network.ps1`.
 На рабочем столе появится `LARP-network.txt`: DNS интерфейсов/NRPT, адреса, метрики, маршруты, DNS-запросы и HTTPS IPv4 до Claude/ChatGPT. Скрипт не изменяет сеть и не выводит приватные ключи. HTTP 403 означает, что соединение установлено; это не сетевой таймаут.
 
-Готовые сборки публикуются в едином GitHub Release: [релиз 1.0](https://github.com/G2961/LARP/releases/tag/v1.0).
+Готовые сборки публикуются в едином GitHub Release: [релиз 1.1](https://github.com/G2961/LARP/releases/tag/v1.1).

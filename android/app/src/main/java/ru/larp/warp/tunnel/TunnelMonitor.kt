@@ -18,6 +18,8 @@ internal class TunnelMonitor(
     private val healthy: (Long) -> Unit,
     private val unhealthy: (Long) -> Unit,
     private val missingStats: (Int) -> Unit,
+    private val periodicProbeMs: Long? = null,
+    private val trustIncomingTraffic: Boolean = true,
 ) {
     suspend fun run() = coroutineScope {
         val graceUntil = nowMs() + STARTUP_GRACE_MS
@@ -26,6 +28,7 @@ internal class TunnelMonitor(
         var rxBeforeProbe = 0L
         var missing = 0
         var lastSample: TunnelSample? = null
+        var nextProbeAt = nowMs() + (periodicProbeMs ?: Long.MAX_VALUE / 2)
 
         while (isActive && isCurrent()) {
             val sample = read()
@@ -46,12 +49,13 @@ internal class TunnelMonitor(
                     val suspicious = traffic.suspicious(now, sample.rxBytes, sample.txBytes)
                     if (suspicious || probe != null) unhealthy(now) else healthy(now)
                     if (probe?.isCompleted == true) {
-                        val alive = probe.await() || sample.rxBytes > rxBeforeProbe
+                        val alive = probe.await() || (trustIncomingTraffic && sample.rxBytes > rxBeforeProbe)
                         probe = null
+                        nextProbeAt = now + (periodicProbeMs ?: Long.MAX_VALUE / 2)
                         if (alive) traffic.reset(now, sample.rxBytes, sample.txBytes)
                         else if (recover("дата-канал не отвечает")) break
                         else traffic.reset(now, sample.rxBytes, sample.txBytes)
-                    } else if (suspicious && probe == null) {
+                    } else if ((suspicious || now >= nextProbeAt) && probe == null) {
                         rxBeforeProbe = sample.rxBytes
                         probe = async { probeAlive() }
                     }

@@ -33,6 +33,7 @@ dependencies {
 tasks.test {
     // ReleaseBaselineTest reads source bytes in addition to compiled classes.
     inputs.dir("src/main/kotlin")
+    inputs.file("../../android/app/src/main/java/ru/larp/warp/data/WarpDns.kt")
     testLogging {
         events("passed", "skipped", "failed")
     }

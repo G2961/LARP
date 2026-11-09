@@ -28,7 +28,7 @@ class ReleaseBaselineTest {
             // Список/порядок кандидатов возвращены к релизу. Изменён только
             // комментарий: порядок fallback не доказывает доступность портов.
             "WarpEndpoints.kt" to "4f43490a1a48eaa1f3ecb623c7fd8c2baea8ae6d46a0101542f6c9fda8ff2d03",
-            "WarpDns.kt" to "4d922125148027bba40b56cc2f6dedf19b30ea0eaa198cc874bdf9db623129c8",
+            // DNS catalog is maintained separately and checked against Android below.
             "TunnelCommandQueue.kt" to "bd204e3c5ffb950e833f36f4c5773699ca8e0e90a445a87825cc84321ccdac41",
         )
         for ((name, expected) in hashes) {
@@ -37,6 +37,15 @@ class ReleaseBaselineTest {
                 .joinToString("") { "%02x".format(it.toInt() and 0xff) }
             assertEquals(expected, actual, "$name drifted from verified release 6bfc935")
         }
+    }
+
+    @Test
+    fun dnsCatalogStaysInSyncWithAndroid() {
+        val desktop = Files.readString(Path.of("src/main/kotlin/ru/larp/desktop/WarpDns.kt"))
+        val android = Files.readString(Path.of("../../android/app/src/main/java/ru/larp/warp/data/WarpDns.kt"))
+        assertEquals(android.replace("\r\n", "\n").substringAfter("object WarpDns"),
+            desktop.replace("\r\n", "\n").substringAfter("object WarpDns"))
+        assertEquals(WarpDns.PRESETS.size, WarpDns.PRESETS.map { it.id }.toSet().size)
     }
 
     @Test

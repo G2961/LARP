@@ -10,7 +10,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Ответ cdn-cgi/trace: коло и IP, под которым запрос вышел наружу. */
-internal data class TraceResult(val colo: String, val exitIp: String)
+internal data class TraceResult(val colo: String, val exitIp: String, val warp: String? = null) {
+    val confirmsWarp: Boolean get() = warp == "on" || warp == "plus"
+}
 
 /**
  * Определение фактической точки выхода через cdn-cgi/trace.
@@ -60,7 +62,7 @@ internal object CloudflareTrace {
      * длинный таймаут на таком эндпоинте стопорит весь скан.
      */
     suspend fun probeColo(timeoutMs: Int): String? =
-        fetch(urls = listOf(IP_URL), timeoutMs = timeoutMs)?.colo
+        fetch(urls = listOf(IP_URL), timeoutMs = timeoutMs)?.takeIf { it.confirmsWarp }?.colo
 
     /**
      * Сверяет exit-IP из trace с сервером из Endpoint конфига.
@@ -79,15 +81,25 @@ internal object CloudflareTrace {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"
+            conn.useCaches = false
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             if (conn.responseCode !in 200..299) return null
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val colo = COLO.find(text)?.groupValues?.get(1) ?: return null
-            val ip = IP.find(text)?.groupValues?.get(1)?.trim().orEmpty()
-            return TraceResult(colo, ip)
+            return parse(text)
         } finally {
             conn.disconnect()
         }
+    }
+
+    internal fun parse(text: String): TraceResult? {
+        val normalized = text.replace("\r\n", "\n")
+        val colo = COLO.find(normalized)?.groupValues?.get(1) ?: return null
+        val ip = IP.find(normalized)?.groupValues?.get(1)?.trim().orEmpty()
+        if (ip.isEmpty()) return null
+        val warp = normalized.lineSequence().firstOrNull { it.startsWith("warp=") }
+            ?.substringAfter('=')?.trim()
+        return TraceResult(colo, ip, warp)
     }
 }

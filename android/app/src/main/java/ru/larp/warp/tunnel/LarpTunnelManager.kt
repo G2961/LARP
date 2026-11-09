@@ -54,6 +54,7 @@ class LarpTunnelManager private constructor(private val context: Context) {
     private var lastConfigText: String? = null
     private var lastExitHost: String? = null
     private var lastAutoProfile = false
+    private var lastPrimaryDns: java.net.InetAddress? = null
 
     // Ограниченное восстановление: повтор, WARP fallback, затем окончательная ошибка.
     private val recoveryBudget = RecoveryBudget()
@@ -251,14 +252,28 @@ class LarpTunnelManager private constructor(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException(msg))
             }
 
+            // Do not publish Up or start monitoring until application data works.
+            val readyTrace = if (lastAutoProfile) {
+                awaitWarpData(
+                    fetch = { CloudflareTrace.fetchSingle(PROBE_TRACE_TIMEOUT_MS) },
+                    dnsAlive = { WarpDnsProbe.check(config.`interface`.dnsServers.firstOrNull()) },
+                )
+                    ?: return@withContext Result.failure<Unit>(IllegalStateException(
+                        "WARP: handshake есть, но HTTPS или DNS через туннель не отвечает",
+                    )).also {
+                        Diagnostics.event("WG: $primaryEndpoint — handshake есть, HTTPS/DNS через WARP не прошли")
+                    }
+            } else null
+
             // Запоминаем параметры запуска для вотчдога (ретрай тем же конфигом)
             lastConfigText = configText
+            lastPrimaryDns = config.`interface`.dnsServers.firstOrNull()
             lastExitHost = if (lastAutoProfile) null else expectedExitHost
                 ?: config.peers.firstOrNull()?.endpoint?.orElse(null)?.host
 
             _status.value = TunnelStatus.Up(primaryEndpoint)
-            Diagnostics.event("WG: туннель поднят ($primaryEndpoint)")
-            lastColo = null
+            Diagnostics.event("WG: туннель поднят ($primaryEndpoint)${if (readyTrace != null) ", HTTPS и DNS WARP подтверждены, colo=${readyTrace.colo}, dns=${lastPrimaryDns?.hostAddress}" else ""}")
+            lastColo = readyTrace?.colo
             startMonitoring(primaryEndpoint)
 
             // Коло узнаём постфактум через cdn-cgi/trace (см. refreshColo)
@@ -289,7 +304,7 @@ class LarpTunnelManager private constructor(private val context: Context) {
      * (HTTPS через туннель реально вернул ответ): handshake отвечают вообще все
      * anycast-IP, в том числе с мёртвым дата-каналом, такой эндпоинт даёт
      * «полумёртвый» VPN (tx растёт, rx замер на handshake-байтах). Эндпоинты
-     * с handshake без дата-канала пробуем только если проверенных не нашлось.
+     * с handshake без дата-канала успешным подключением не считаем.
      * Вызывать только для WARP-конфига (кастомные серверы перебирать нельзя).
      */
     suspend fun startWithAutoFallback(configText: String, candidates: List<String>): Result<String> =
@@ -315,7 +330,6 @@ class LarpTunnelManager private constructor(private val context: Context) {
         }
         Log.w(tag, "Direct connect failed — auto fallback over ${candidates.size} endpoints")
         Diagnostics.event("WG: прямой коннект не прошёл, автофоллбэк по эндпоинтам")
-        var handshakeOnly: String? = null
         for ((index, endpoint) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
             // Текущий эндпоинт только что не ответил — не тратим на него ещё одну пробу
@@ -328,8 +342,7 @@ class LarpTunnelManager private constructor(private val context: Context) {
             val probe = probeEndpointInternal(configText, endpoint)
             if (!probe.reachable) continue
             if (probe.colo == null) {
-                // Дата-канал не подтверждён — держим как запасной и ищем дальше
-                if (handshakeOnly == null) handshakeOnly = endpoint
+                // Дата-канал не подтверждён — ищем дальше.
                 continue
             }
             val result = startInternal(
@@ -343,20 +356,7 @@ class LarpTunnelManager private constructor(private val context: Context) {
                 return@withContext Result.success(endpoint)
             }
         }
-        // Проверенных дата-каналов нет — пробуем хотя бы живой handshake
-        if (handshakeOnly != null) {
-            val result = startInternal(
-                WarpEndpoints.applyEndpoint(configText, handshakeOnly),
-                null,
-                attempts = 1,
-                quietFailure = true,
-                resetRecovery = false,
-            )
-            if (result.isSuccess) {
-                return@withContext Result.success(handshakeOnly)
-            }
-        }
-        val msg = "Ни один эндпоинт не ответил. Проверь интернет или блокировку протокола."
+        val msg = "Не найден WARP-узел с работающей передачей данных. Проверь интернет или блокировку протокола."
         Result.failure(IllegalStateException(msg))
     }
 
@@ -397,6 +397,8 @@ class LarpTunnelManager private constructor(private val context: Context) {
                 healthy = recoveryBudget::healthy,
                 unhealthy = recoveryBudget::unhealthy,
                 missingStats = { count -> Diagnostics.event("WG: нет статистики $count секунд, session=$token") },
+                periodicProbeMs = if (lastAutoProfile) 30_000L else null,
+                trustIncomingTraffic = !lastAutoProfile,
             ).run()
         }
     }
@@ -500,8 +502,16 @@ class LarpTunnelManager private constructor(private val context: Context) {
         // Один URL и короткий таймаут: проба нужна быстро, долгий зависший
         // запрос на мёртвом дата-канале растягивает цикл вотчдога на ~30с
         val host = lastExitHost
-        val trace = CloudflareTrace.fetchSingle(timeoutMs = 4_000)
-        trace != null && (host == null || CloudflareTrace.exitMatchesServer(host, trace.exitIp))
+        val trace = if (lastAutoProfile) {
+            awaitWarpData(
+                fetch = { CloudflareTrace.fetchSingle(timeoutMs = 4_000) },
+                dnsAlive = { WarpDnsProbe.check(lastPrimaryDns) },
+            )
+        } else CloudflareTrace.fetchSingle(timeoutMs = 4_000)
+        val alive = trace != null && if (lastAutoProfile) trace.confirmsWarp
+            else host == null || CloudflareTrace.exitMatchesServer(host, trace.exitIp)
+        if (!alive) Diagnostics.event("WG: проверка HTTPS не прошла, rx=${_stats.value.rxBytes}, tx=${_stats.value.txBytes}")
+        alive
     }
 
     /**
@@ -520,7 +530,7 @@ class LarpTunnelManager private constructor(private val context: Context) {
         }
         val (colo, exitIp) = trace
         val trusted = if (expectedHost == null) {
-            true // WARP: AllowedIPs = 0.0.0.0/0, утечка невозможна
+            trace.confirmsWarp
         } else {
             val matches = CloudflareTrace.exitMatchesServer(expectedHost, exitIp)
             if (!matches) {

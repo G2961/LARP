@@ -1099,9 +1099,10 @@ private fun DnsSection(viewModel: LarpViewModel) {
     SectionTitle(title = "DNS-резолвер")
     Spacer(Modifier.height(12.dp))
     InfoCard(
-        text = "Резолвер решает, какие сервисы откроются без «ошибки региона»: часть проектов " +
-            "отвечает для нейросетей адресами своих зарубежных узлов. Смена применяется сразу. " +
-            "Поднятый туннель перезапускается с новым DNS.",
+        text = "Smart DNS обходит ограничения региона только для сайтов из списка проекта. " +
+            "Фильтрующий DNS блокирует рекламу и трекеры, но не меняет регион. " +
+            "Каталог проверен ${WarpDns.CATALOG_REVIEWED_ON}; доступность может меняться. " +
+            "Смена DNS перезапускает поднятый туннель.",
     )
     AnimatedVisibility(
         visible = !dnsSelectable,
@@ -1116,12 +1117,17 @@ private fun DnsSection(viewModel: LarpViewModel) {
     Spacer(Modifier.height(10.dp))
 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        val rowCount = WarpDns.PRESETS.size + 2
+        val presets = WarpDns.PRESETS.filter { it.available || it.id == selected }
+        if (presets.any { it.id == selected && !it.available }) {
+            InfoCard(text = "Сохранён устаревший DNS. Выбери актуальный пресет ниже; автоматически настройки не заменяются.")
+            Spacer(Modifier.height(10.dp))
+        }
+        val rowCount = presets.size + 2
         var rowIndex = 0
 
         DnsRow(
             title = "Нейтральный (Cloudflare + Google)",
-            note = "Без гео-обхода, максимальная скорость",
+            note = "Обычный DNS, без обхода регионов",
             servers = WarpDns.DEFAULT_SERVERS,
             selected = selected == null,
             enabled = dnsSelectable,
@@ -1131,13 +1137,13 @@ private fun DnsSection(viewModel: LarpViewModel) {
         )
         rowIndex++
 
-        WarpDns.PRESETS.forEach { preset ->
+        presets.forEach { preset ->
             DnsRow(
                 title = preset.title,
                 note = preset.note,
                 servers = preset.servers,
                 selected = selected == preset.id,
-                enabled = dnsSelectable,
+                enabled = dnsSelectable && preset.available,
                 index = rowIndex,
                 count = rowCount,
                 onClick = { viewModel.selectWarpDns(preset.id) },

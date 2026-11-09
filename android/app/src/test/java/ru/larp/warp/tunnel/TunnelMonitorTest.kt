@@ -21,6 +21,8 @@ class TunnelMonitorTest {
         var acceptRecovery = false
         var current = true
         var probe: suspend () -> Boolean = { false }
+        var periodicProbeMs: Long? = null
+        var trustIncomingTraffic = true
 
         fun start(): Job = scope.backgroundScope.launch {
             TunnelMonitor(
@@ -32,8 +34,43 @@ class TunnelMonitorTest {
                 recover = { recoveries++; acceptRecovery },
                 healthy = {}, unhealthy = {},
                 missingStats = { missingReports += it },
+                periodicProbeMs = periodicProbeMs,
+                trustIncomingTraffic = trustIncomingTraffic,
             ).run()
         }
+    }
+
+    @Test fun warpKeepalivesCannotHideBrokenDataChannel() = runTest {
+        val f = Fixture(this)
+        f.periodicProbeMs = 30_000L
+        f.trustIncomingTraffic = false
+        f.acceptRecovery = true
+        val probe = CompletableDeferred<Boolean>()
+        f.probe = { probe.await() }
+        f.start()
+        repeat(31) { i ->
+            f.sample = TunnelSample(100L + i * 32, 100L + i * 100, 1, false)
+            advanceTimeBy(1_000)
+            runCurrent()
+        }
+        f.sample = f.sample!!.copy(rxBytes = 5_000)
+        probe.complete(false)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(1, f.recoveries)
+    }
+
+    @Test fun periodicWarpProbeSuccessDoesNotReconnect() = runTest {
+        val f = Fixture(this)
+        f.periodicProbeMs = 30_000L
+        f.trustIncomingTraffic = false
+        var probes = 0
+        f.probe = { probes++; true }
+        f.start()
+        advanceTimeBy(65_000)
+        runCurrent()
+        assertEquals(2, probes)
+        assertEquals(0, f.recoveries)
     }
 
     @Test fun firstSampleIsImmediateAndStatsContinueDuringStartupGrace() = runTest {

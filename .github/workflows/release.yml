@@ -57,6 +57,10 @@ jobs:
           mv release-assets/LARP-release.apk "release-assets/LARP-$VERSION.apk"
           (cd release-assets && sha256sum *.exe *.apk *.zip *.cer > SHA256SUMS.txt)
           NOTES="Windows: установщик EXE и portable ZIP со встроенной Java. Android: подписанный APK (совместим с прежней подписью). Windows EXE и деинсталлятор подписаны самоподписанным тестовым сертификатом LARP Test Publisher, не доверенным публичным CA; предупреждения Windows могут сохраняться. Закрытый ключ находится в GitHub Secrets. CER содержит только публичный сертификат и не устанавливается автоматически. Коммит: ${{ github.sha }}. [Проверки и сборка](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          RELEASE_NOTES="docs/releases/$VERSION.md"
+          if [[ -f "$RELEASE_NOTES" ]]; then
+            NOTES="$(cat "$RELEASE_NOTES")"$'\n\n'"$NOTES"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --target '${{ github.sha }}' --title "LARP $VERSION — Windows и Android" --notes "$NOTES" --latest
